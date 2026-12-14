@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 16:53:13 +0200
+Subject: [PATCH] phone: buttons of 48 units, sides of 18, a filled tabs button
+ in a private window
+
+The bar's buttons, the buttons of dialogs, Undo and the two kinds of tabs are 48 units high; the address field and the cards start 18 units from the edge. The outline of the chosen card stays inside it.
+
+diff --git a/chrome/browser/resources/phone/phone.css b/chrome/browser/resources/phone/phone.css
+index 2495574..5d6b9e3 100644
+--- a/chrome/browser/resources/phone/phone.css
++++ b/chrome/browser/resources/phone/phone.css
+@@ -29,15 +29,16 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+ 
+ /* All tabs */
+ #tabs, #files { position: absolute; inset: 0; background: var(--page); display: flex; flex-direction: column; }
+-.kinds { margin: var(--safe) auto 0; display: flex; background: var(--bar); border-radius: 24px; padding: 4px; }
+-.kinds button { height: 40px; padding: 0 18px; border-radius: 20px; font-size: 14px; font-weight: 600;
++.kinds { margin: var(--safe) auto 0; display: flex; background: var(--bar); border-radius: 28px; padding: 4px; }
++.kinds button { height: 48px; padding: 0 18px; border-radius: 24px; font-size: 14px; font-weight: 600;
+                 color: var(--sub); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+ .kinds [aria-selected=true] { background: var(--accent); color: var(--on-accent); }
+ .kinds svg { width: 18px; height: 18px; }
+-#grid { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; margin-top: 8px; padding: 8px 14px 86px;
++#grid { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; margin-top: 8px; padding: 8px 18px 86px;
+         display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; align-content: start; }
+ .tab { position: relative; height: 236px; border-radius: 20px; background: var(--bar); overflow: hidden; touch-action: pan-y; }
+-.tab.on { box-shadow: 0 0 0 3px var(--accent); }
++/* Inside the card: outside it would be cut off at the edge of the list. */
++.tab.on { box-shadow: inset 0 0 0 3px var(--accent); }
+ .tab .open { position: absolute; inset: 0; width: 100%; text-align: left; border-radius: 20px; }
+ .tab .title { position: absolute; left: 12px; right: 40px; top: 0; height: 44px; display: flex; align-items: center; gap: 8px;
+               font-size: 13px; font-weight: 600; }
+@@ -51,7 +52,7 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+ .empty { position: absolute; left: 30px; right: 30px; top: 40%; text-align: center; color: var(--sub); font-size: 15px; }
+ .empty b { display: block; color: var(--on); font-size: 19px; }
+ 
+-.foot { position: absolute; left: 14px; right: 14px; bottom: 14px; display: flex; justify-content: space-between; gap: 12px; pointer-events: none; }
++.foot { position: absolute; left: 18px; right: 18px; bottom: 14px; display: flex; justify-content: space-between; gap: 12px; pointer-events: none; }
+ .foot > * { pointer-events: auto; height: 56px; border-radius: 28px; box-shadow: 0 6px 24px #0006; }
+ .foot .round { width: 56px; background: var(--pill); display: grid; place-items: center; }
+ .foot :disabled { opacity: .4; }
+@@ -123,9 +124,9 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+ #shield header { padding: 4px 14px 12px; color: var(--sub); font-size: 15px; }
+ #shield h1 { color: var(--on); font-size: 20px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
+ 
+-#toast { position: absolute; left: 14px; right: 14px; bottom: 82px; height: 54px; border-radius: 27px; background: var(--pill);
++#toast { position: absolute; left: 18px; right: 18px; bottom: 82px; height: 58px; border-radius: 29px; background: var(--pill);
+          display: flex; align-items: center; justify-content: space-between; padding: 0 5px 0 20px; font-size: 15px; font-weight: 600;
+          box-shadow: 0 6px 24px #0006; animation: rise .24s var(--ease); }
+-#toast button { height: 44px; padding: 0 18px; border-radius: 22px; background: var(--accent); color: var(--on-accent); font-weight: 650; }
++#toast button { height: 48px; padding: 0 18px; border-radius: 24px; background: var(--accent); color: var(--on-accent); font-weight: 650; }
+ 
+ @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+index 5d5d9a8..5c6288e 100644
+--- a/chrome/browser/ui/phone/phone_ui.h
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -24,10 +24,14 @@ inline constexpr char kPackageSwitch[] = "phone-package";
+ 
+ inline constexpr int kPillHeight = 40;
+ inline constexpr int kSuggestionHeight = 60;
+-inline constexpr int kButtonWidth = 44;
++// A finger needs 48. The signs in the buttons are 22 wide.
++inline constexpr int kButtonWidth = 48;
++inline constexpr int kButtonSign = 22;
+ inline constexpr int kButtonGap = 4;
+ inline constexpr int kBarPadding = 12;
+-inline constexpr int kBarSidePadding = 12;
++// The page margin of the phone: the address begins there, and the sign of
++// the last button ends there, so the button itself reaches further.
++inline constexpr int kBarSidePadding = 18;
+ // The widest dialog, for a screen of 413.
+ inline constexpr int kDialogWidth = 381;
+ // A swipe that starts this near to the lower edge is the shell's (101 px).
+diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/ui/views/chrome_layout_provider.cc
+index 442a99b..9c9ff6a 100644
+--- a/chrome/browser/ui/views/chrome_layout_provider.cc
++++ b/chrome/browser/ui/views/chrome_layout_provider.cc
+@@ -123,8 +123,8 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
+ 
+   if (phone_ui::IsEnabled() &&
+       metric == views::DISTANCE_CONTROL_VERTICAL_TEXT_PADDING) {
+-    // For buttons and fields of 44 and more.
+-    return 11;
++    // For buttons and fields of 48: 20 for the line and twice this.
++    return 14;
+   }
+ 
+   if (metric < views::VIEWS_DISTANCE_END) {
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index 8450742..0758319 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -20,8 +20,10 @@ source_set("phone_bar") {
+   ]
+   deps = [
+     "//cc/paint",
++    "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui:view_ids",
+     "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/phone:phone_theme",
+     "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//content/public/browser",
+diff --git a/chrome/browser/ui/views/phone/phone_bar.cc b/chrome/browser/ui/views/phone/phone_bar.cc
+index 4f5248d..85f872a 100644
+--- a/chrome/browser/ui/views/phone/phone_bar.cc
++++ b/chrome/browser/ui/views/phone/phone_bar.cc
+@@ -13,7 +13,9 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "cc/paint/paint_canvas.h"
+ #include "cc/paint/paint_flags.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/phone/phone_theme.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/view_ids.h"
+@@ -78,7 +80,10 @@ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+   // From the right edge to the left, then the address gets the rest.
+   // An even number of units, which is a whole number of pixels: at half a
+   // pixel the icons were off the middle of their buttons.
+-  int right = (layout.host_size.width() - phone_ui::kBarSidePadding) & ~1;
++  int right =
++      (layout.host_size.width() - phone_ui::kBarSidePadding +
++       (editing ? 0 : (phone_ui::kButtonWidth - phone_ui::kButtonSign) / 2)) &
++      ~1;
+   for (views::View* child : toolbar->children()) {
+     layout.child_layouts.push_back({child, false, gfx::Rect()});
+   }
+@@ -114,6 +119,7 @@ PhoneTabsButton::PhoneTabsButton(BrowserWindowInterface* browser)
+             PhoneSheet::From(browser)->Show("tabs");
+           },
+           base::Unretained(browser))),
++      is_private_(browser->GetProfile()->IsOffTheRecord()),
+       sheet_(browser),
+       swipes_(browser) {
+   browser->GetTabStripModel()->AddObserver(this);
+@@ -144,7 +150,11 @@ void PhoneTabsButton::PaintButtonContents(gfx::Canvas* canvas) {
+   constexpr float kBox = 22.4f;
+   constexpr float kStroke = 2.f;
+   constexpr float kRadius = 7.f;
+-  const SkColor color = GetForegroundColor(GetState());
++  // In a private window the box is filled, in the color of private tabs:
++  // the bar itself is nearly the color of a normal one.
++  const PhoneColors& colors = GetPhoneColors(/*is_private=*/true);
++  const SkColor color =
++      is_private_ ? colors.accent : GetForegroundColor(GetState());
+ 
+   const gfx::PointF middle = gfx::RectF(GetLocalBounds()).CenterPoint();
+   gfx::RectF line(middle, gfx::SizeF());
+@@ -154,6 +164,11 @@ void PhoneTabsButton::PaintButtonContents(gfx::Canvas* canvas) {
+   flags.setStyle(cc::PaintFlags::kStroke_Style);
+   flags.setStrokeWidth(kStroke);
+   flags.setColor(color);
++  if (is_private_) {
++    flags.setStyle(cc::PaintFlags::kFill_Style);
++    canvas->DrawRoundRect(line, kRadius - kStroke / 2, flags);
++    flags.setStyle(cc::PaintFlags::kStroke_Style);
++  }
+   canvas->DrawRoundRect(line, kRadius - kStroke / 2, flags);
+ 
+   // Two digits fit into the box. Their ink is in its middle: a line of text
+@@ -174,6 +189,9 @@ void PhoneTabsButton::PaintButtonContents(gfx::Canvas* canvas) {
+   sk_font.measureText(digits.data(), digits.size(), SkTextEncoding::kUTF8,
+                       &ink);
+   flags.setStyle(cc::PaintFlags::kFill_Style);
++  if (is_private_) {
++    flags.setColor(colors.on_accent);
++  }
+   canvas->sk_canvas()->drawTextBlob(
+       SkTextBlob::MakeFromString(digits.c_str(), sk_font),
+       middle.x() - ink.centerX(), middle.y() - ink.centerY(), flags);
+diff --git a/chrome/browser/ui/views/phone/phone_bar.h b/chrome/browser/ui/views/phone/phone_bar.h
+index 8c3fd12..0edae62 100644
+--- a/chrome/browser/ui/views/phone/phone_bar.h
++++ b/chrome/browser/ui/views/phone/phone_bar.h
+@@ -32,7 +32,7 @@ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+ // counts as well, also for what is in it.
+ std::unique_ptr<views::ViewTargeter> CreatePhoneAddressTargeter();
+ 
+-// A box with the number of tabs in it.
++// A box with the number of tabs in it. It is filled in a private window.
+ class PhoneTabsButton : public ToolbarButton, public TabStripModelObserver {
+   METADATA_HEADER(PhoneTabsButton, ToolbarButton)
+ 
+@@ -57,6 +57,7 @@ class PhoneTabsButton : public ToolbarButton, public TabStripModelObserver {
+   void SetCount(int count);
+ 
+   int count_ = 0;
++  const bool is_private_;
+   // Lives as long as the bar does; the menu button uses it as well.
+   PhoneSheet sheet_;
+   PhoneBarSwipes swipes_;

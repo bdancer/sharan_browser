@@ -1,0 +1,78 @@
+--- a/wl-relais.py
++++ b/wl-relais.py
+@@ -13,6 +13,8 @@
+ import array
+ import collections
+ import os
++import select
++import signal
+ import socket
+ import struct
+ import sys
+@@ -247,6 +249,7 @@
+         self.xdg_fenetres = set()
+         self.surface_de_xdg = {}
+         self.surfaces_fenetres = []
++        self.ending = threading.Lock()
+         self.verrou_client = threading.Lock()
+         self.derniere_serie = 1000
+         self.dernier_temps = 0
+@@ -929,12 +932,15 @@
+     def pompe(self, source, dest, traiter):
+         tampon = bytearray()
+         fds = []
++        gone = None  # which side does not answer
+         try:
+             while True:
++                gone = source
+                 donnees, nouveaux = recevoir(source)
+                 fds.extend(nouveaux)
+                 if not donnees:
+                     break
++                gone = None
+                 tampon += donnees
+                 sortie = bytearray()
+                 pos = 0
+@@ -947,6 +953,7 @@
+                     sortie += traiter(bytearray(tampon[pos : pos + taille]))
+                     pos += taille
+                 del tampon[:pos]
++                gone = dest
+                 if sortie:
+                     if dest is self.client:
+                         with self.verrou_client:
+@@ -957,12 +964,34 @@
+         except (OSError, ValueError) as e:
+             journal("fin de pompe :", e)
+         finally:
++            if gone is self.serveur:
++                self.end_client()
++            elif gone is self.client:
++                self.ending.acquire(blocking=False)  # it has ended by itself: nobody else is to end it
+             for s in (source, dest):
+                 try:
+                     s.shutdown(socket.SHUT_RDWR)
+                 except OSError:
+                     pass
+ 
++    def end_client(self):
++        """The compositor is gone. Without its socket the browser's drawing thread aborts (libhybris) before the
++        browser has written its data: ask it to end, and listen until it has."""
++        if not self.ending.acquire(blocking=False):
++            threading.Event().wait(5)
++            return
++        # Always, and with the time: a home screen that ends takes every app with it, and this is where it shows.
++        print(time.strftime("%H:%M:%S"), "the compositor's side is gone: the browser is asked to end", file=sys.stderr, flush=True)
++        try:
++            pid = struct.unpack("3i", self.client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
++            os.kill(pid, signal.SIGTERM)
++            end = time.monotonic() + 5
++            while (left := end - time.monotonic()) > 0 and select.select([self.client], [], [], left)[0]:
++                if not self.client.recv(65536, socket.MSG_DONTWAIT):
++                    break
++        except OSError as e:
++            journal("the browser is gone:", e)
++
+     def nature(self, oid):
+         for nom, ens in (("wl_surface", self.surfaces), ("xdg_wm_base", self.xdg_bases), ("xdg_surface", self.xdg_surfaces),
+                          ("xdg_toplevel", self.xdg_fenetres), ("wl_touch", self.tactiles), ("wl_pointer", self.pointeurs),

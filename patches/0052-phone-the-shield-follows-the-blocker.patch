@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 17:39:26 +0200
+Subject: [PATCH] phone: the shield follows the blocker
+
+The blocker says what it does on a page after the page has loaded, and the shield was drawn before: it stayed without its check mark until the address bar was drawn again.
+
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index 0758319..e43fddd 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -111,14 +111,18 @@ source_set("phone_shield_button") {
+     "phone_shield_button.h",
+   ]
+   public_deps = [
++    "//base",
++    "//chrome/browser/extensions",
+     "//ui/base/metadata",
+     "//ui/views",
+   ]
+   deps = [
+     ":phone_sheet",
+-    "//base",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/color:color_headers",
+     "//chrome/browser/ui/phone:phone_ui",
++    "//components/tabs:public",
+     "//components/vector_icons",
+     "//content/public/browser",
+     "//ui/color",
+diff --git a/chrome/browser/ui/views/phone/phone_shield_button.cc b/chrome/browser/ui/views/phone/phone_shield_button.cc
+index e636615..8f4d2fb 100644
+--- a/chrome/browser/ui/views/phone/phone_shield_button.cc
++++ b/chrome/browser/ui/views/phone/phone_shield_button.cc
+@@ -5,10 +5,13 @@
+ #include "chrome/browser/ui/views/phone/phone_shield_button.h"
+ 
+ #include "base/functional/bind.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/phone/phone_blocker.h"
+ #include "chrome/browser/ui/views/phone/phone_sheet.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "components/vector_icons/vector_icons.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -28,7 +31,10 @@ PhoneShieldButton::PhoneShieldButton(BrowserWindowInterface* browser)
+           [](BrowserWindowInterface* browser) {
+             PhoneSheet::From(browser)->Show("shield");
+           },
+-          base::Unretained(browser))) {
++          base::Unretained(browser))),
++      browser_(browser) {
++  blocker_.Observe(
++      extensions::ExtensionActionDispatcher::Get(browser->GetProfile()));
+   views::ConfigureVectorImageButton(this);
+   SetBorder(views::CreateEmptyBorder(
+       gfx::Insets::VH(0, (phone_ui::kButtonWidth - kIconSize) / 2)));
+@@ -36,7 +42,24 @@ PhoneShieldButton::PhoneShieldButton(BrowserWindowInterface* browser)
+   SetVisible(false);
+ }
+ 
++PhoneShieldButton::~PhoneShieldButton() = default;
++
++void PhoneShieldButton::OnExtensionActionUpdated(
++    extensions::ExtensionAction* action,
++    content::WebContents* contents,
++    content::BrowserContext* context) {
++  tabs::TabInterface* const tab = browser_->GetActiveTabInterface();
++  if (tab && (!contents || contents == tab->GetContents())) {
++    Update(tab->GetContents(), typing_);
++  }
++}
++
++void PhoneShieldButton::OnShuttingDown() {
++  blocker_.Reset();
++}
++
+ void PhoneShieldButton::Update(content::WebContents* contents, bool typing) {
++  typing_ = typing;
+   const bool visible = contents && !typing &&
+                        contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS();
+   SetVisible(visible);
+diff --git a/chrome/browser/ui/views/phone/phone_shield_button.h b/chrome/browser/ui/views/phone/phone_shield_button.h
+index 2411e7b..95432ba 100644
+--- a/chrome/browser/ui/views/phone/phone_shield_button.h
++++ b/chrome/browser/ui/views/phone/phone_shield_button.h
+@@ -5,6 +5,9 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SHIELD_BUTTON_H_
+ #define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SHIELD_BUTTON_H_
+ 
++#include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
++#include "chrome/browser/extensions/extension_action_dispatcher.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/views/controls/button/image_button.h"
+ 
+@@ -16,18 +19,32 @@ class WebContents;
+ 
+ // The shield at the end of the address: whether ads are blocked on this
+ // website. Opens the sheet with the count and the switch.
+-class PhoneShieldButton : public views::ImageButton {
++class PhoneShieldButton
++    : public views::ImageButton,
++      public extensions::ExtensionActionDispatcher::Observer {
+   METADATA_HEADER(PhoneShieldButton, views::ImageButton)
+ 
+  public:
+   explicit PhoneShieldButton(BrowserWindowInterface* browser);
++  ~PhoneShieldButton() override;
+ 
+-  // For the website in `contents`. Hidden while an address is typed.
+-  //
+-  // ponytail: called when the address bar is updated, which includes the start
+-  // and the end of loading, but not when the blocker alone changes its state;
+-  // observe ExtensionActionDispatcher if that is ever seen to be late.
++  // For the website in `contents`. Hidden while an address is typed. Called
++  // when the address bar is updated.
+   void Update(content::WebContents* contents, bool typing);
++
++  // extensions::ExtensionActionDispatcher::Observer:
++  // The blocker says what it does on a page after the page has loaded.
++  void OnExtensionActionUpdated(extensions::ExtensionAction* action,
++                                content::WebContents* contents,
++                                content::BrowserContext* context) override;
++  void OnShuttingDown() override;
++
++ private:
++  const raw_ptr<BrowserWindowInterface> browser_;
++  bool typing_ = false;
++  base::ScopedObservation<extensions::ExtensionActionDispatcher,
++                          extensions::ExtensionActionDispatcher::Observer>
++      blocker_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SHIELD_BUTTON_H_

@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 15:27:40 +0200
+Subject: [PATCH] angle: ask libhybris for a Wayland display
+
+Its extension string has EGL_EXT_platform_wayland but not EGL_EXT_platform_base,
+and ANGLE then gave up before it asked. Together with the change before, this
+replaces the egl-pont bridge.
+
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/egl/FunctionsEGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/egl/FunctionsEGL.cpp
+index e9baec4..1bbd117 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/egl/FunctionsEGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/egl/FunctionsEGL.cpp
+@@ -428,7 +428,9 @@ EGLDisplay FunctionsEGL::getPlatformDisplay(EGLAttrib platformType,
+                                             EGLNativeDisplayType nativeDisplay)
+ {
+     PFNEGLGETPLATFORMDISPLAYEXTPROC getPlatformDisplayEXTPtr;
+-    if (!hasExtension("EGL_EXT_platform_base") ||
++    // libhybris has the function and announces EGL_EXT_platform_wayland, which needs
++    // EGL_EXT_platform_base, but not EGL_EXT_platform_base itself.
++    if ((!hasExtension("EGL_EXT_platform_base") && !hasExtension("EGL_EXT_platform_wayland")) ||
+         !SetPtr(&getPlatformDisplayEXTPtr, getProcAddress("eglGetPlatformDisplayEXT")))
+     {
+         return EGL_NO_DISPLAY;
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp b/third_party/angle/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
+index ddf8455..1e0b862 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
+@@ -10,6 +10,8 @@
+ 
+ #include <dlfcn.h>
+ 
++#include "common/string_utils.h"
++
+ namespace rx
+ {
+ namespace
+@@ -64,6 +66,15 @@ egl::Error FunctionsEGLDL::initialize(EGLAttrib platformType,
+ 
+ void *FunctionsEGLDL::getProcAddress(const char *name) const
+ {
++    // What the library exports comes first: asked for eglQueryString, eglGetProcAddress of libhybris
++    // returns the one of the Android driver, which does not know that there is a Wayland platform.
++    if (angle::BeginsWith(name, "egl"))
++    {
++        if (void *exported = dlsym(nativeEGLHandle, name))
++        {
++            return exported;
++        }
++    }
+     void *f = reinterpret_cast<void *>(mGetProcAddressPtr(name));
+     if (f)
+     {

@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 15:27:38 +0200
+Subject: [PATCH] touch ui: --top-chrome-touch-ui=enabled works again
+
+Helium turns Chromium's touch layout off for good. Off stays the default.
+
+diff --git a/ui/base/pointer/touch_ui_controller.cc b/ui/base/pointer/touch_ui_controller.cc
+index aa4d536..2d2bfc5 100644
+--- a/ui/base/pointer/touch_ui_controller.cc
++++ b/ui/base/pointer/touch_ui_controller.cc
+@@ -178,7 +178,10 @@ void TouchUiController::TouchUiScoperForTesting::UpdateTabletMode(
+ // static
+ TouchUiController* TouchUiController::Get() {
+   static base::NoDestructor<TouchUiController> instance([] {
+-    return TouchUiState::kDisabled;
++    return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++               switches::kTopChromeTouchUi) == switches::kTopChromeTouchUiEnabled
++               ? TouchUiState::kEnabled
++               : TouchUiState::kDisabled;
+   }());
+   return instance.get();
+ }

@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 17:39:25 +0200
+Subject: [PATCH] wayland: a window rests when the shell has shown it once, not
+ when it has a picture
+
+On the phone the graphics driver hands the pictures over, not WaylandSurface, which therefore never has one: "hidden" was not taken there. Seen with a second window of the browser in front of the first, which went on drawing 90 times a second.
+
+diff --git a/ui/ozone/platform/wayland/host/qt_surface_extension.cc b/ui/ozone/platform/wayland/host/qt_surface_extension.cc
+index 67b8f1d..ddb75a6 100644
+--- a/ui/ozone/platform/wayland/host/qt_surface_extension.cc
++++ b/ui/ozone/platform/wayland/host/qt_surface_extension.cc
+@@ -44,12 +44,15 @@ void QtExtendedSurface::OnVisibility(void* data,
+   // display is off.
+   constexpr int32_t kHidden = 0;
+   constexpr int32_t kMinimized = 3;
+-  auto* window = static_cast<QtExtendedSurface*>(data)->window_.get();
+-  // A window that has drawn nothing yet draws on, whatever it is told: the
+-  // shell shows a window only once it has a picture.
+-  const bool hidden = (visible == kHidden || visible == kMinimized) &&
+-                      window->root_surface()->has_buffer();
+-  window->delegate()->OnOcclusionStateChanged(
++  auto* self = static_cast<QtExtendedSurface*>(data);
++  // A window that was not on the screen yet draws on, whatever it is told: the
++  // shell shows a window only once it has a picture. (Whether it has one
++  // cannot be asked here: on the phone the graphics driver hands the pictures
++  // over, not WaylandSurface.)
++  self->shown_ |= visible != kHidden && visible != kMinimized;
++  const bool hidden =
++      self->shown_ && (visible == kHidden || visible == kMinimized);
++  self->window_->delegate()->OnOcclusionStateChanged(
+       hidden ? PlatformWindowOcclusionState::kHidden
+              : PlatformWindowOcclusionState::kVisible);
+ }
+diff --git a/ui/ozone/platform/wayland/host/qt_surface_extension.h b/ui/ozone/platform/wayland/host/qt_surface_extension.h
+index 5e1bf27..46a4c63 100644
+--- a/ui/ozone/platform/wayland/host/qt_surface_extension.h
++++ b/ui/ozone/platform/wayland/host/qt_surface_extension.h
+@@ -39,6 +39,8 @@ class QtExtendedSurface {
+ 
+   wl::Object<qt_extended_surface> surface_;
+   const raw_ptr<WaylandToplevelWindow> window_;
++  // The shell has said once that the window is on the screen.
++  bool shown_ = false;
+ };
+ 
+ class QtSurfaceExtension

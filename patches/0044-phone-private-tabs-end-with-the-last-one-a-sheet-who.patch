@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 16:53:11 +0200
+Subject: [PATCH] phone: private tabs end with the last one; a sheet whose
+ process died comes back
+
+Closing all private tabs opened a new one in the private window, so cookies stayed until the browser ended. Now the private window goes and the normal one comes. A sheet whose page has crashed is hidden and loaded again at the next use. Desktop Site also changes the hints that websites get.
+
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.cc b/chrome/browser/ui/views/phone/phone_sheet.cc
+index df26324..889ad9a 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.cc
++++ b/chrome/browser/ui/views/phone/phone_sheet.cc
+@@ -40,6 +40,7 @@
+ #include "content/public/browser/host_zoom_map.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/reload_type.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_ui.h"
+@@ -140,6 +141,7 @@ void PhoneSheet::Show(std::string_view view) {
+     auto web_view = std::make_unique<views::WebView>(browser_->GetProfile());
+     content::WebContents* const page = web_view->GetWebContents();
+     webui::SetBrowserWindowInterface(page, browser_);
++    Observe(page);
+     page->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+ 
+     widget_ = std::make_unique<ThemeCopyingWidget>(window);
+@@ -158,7 +160,12 @@ void PhoneSheet::Show(std::string_view view) {
+     window_.Observe(window);
+   }
+   if (!ready_) {
+-    // Not before there is something to see: OnMessage() comes back here.
++    // Not before there is something to see: OnMessage() comes back here. If
++    // the page's process has died, that takes a new one.
++    if (web_view_->web_contents()->IsCrashed()) {
++      web_view_->web_contents()->GetController().Reload(
++          content::ReloadType::NORMAL, /*check_for_repost=*/false);
++    }
+     return;
+   }
+ 
+@@ -260,6 +267,8 @@ void PhoneSheet::OnWidgetThemeChanged(views::Widget* widget) {
+ }
+ 
+ void PhoneSheet::OnWidgetDestroying(views::Widget* widget) {
++  weak_factory_.InvalidateWeakPtrs();
++  Observe(nullptr);
+   TabStripModelObserver::StopObservingAll(this);
+   window_.Reset();
+   pictures_.reset();
+@@ -268,6 +277,14 @@ void PhoneSheet::OnWidgetDestroying(views::Widget* widget) {
+   ready_ = false;
+ }
+ 
++void PhoneSheet::PrimaryMainFrameRenderProcessGone(
++    base::TerminationStatus status) {
++  // A dead page draws nothing and cannot say "hide": the layer would cover
++  // the window for good. The next Show() loads it again.
++  ready_ = false;
++  Hide();
++}
++
+ void PhoneSheet::Hide() {
+   TabStripModelObserver::StopObservingAll(this);
+   pictures_.reset();
+@@ -306,8 +323,13 @@ void PhoneSheet::ShowInPage() {
+ }
+ 
+ void PhoneSheet::Reveal(bool drawn) {
+-  if (widget_) {
++  if (!widget_) {
++    return;
++  }
++  if (drawn) {
+     widget_->SetOpacity(1);
++  } else {
++    Hide();
+   }
+ }
+ 
+@@ -427,10 +449,16 @@ void PhoneSheet::Close(const base::ListValue& ids) {
+     }
+   }
+   for (const auto& [browser, closing_tabs] : closing) {
+-    // A window closes with its last tab. The one that is seen has to stay.
++    // A window closes with its last tab. The one that is seen has to stay,
++    // but not a private one: what private tabs know (cookies, sign-ins) is
++    // forgotten only when their window is gone.
+     if (browser == browser_ && static_cast<int>(closing_tabs.size()) ==
+                                    browser->GetTabStripModel()->count()) {
+-      chrome::NewTab(browser, NewTabTypes::kNoUserAction);
++      if (browser->GetProfile()->IsOffTheRecord()) {
++        ShowNormalWindow();
++      } else {
++        chrome::NewTab(browser, NewTabTypes::kNoUserAction);
++      }
+     }
+     for (tabs::TabInterface* tab : closing_tabs) {
+       tab->Close();
+@@ -438,6 +466,16 @@ void PhoneSheet::Close(const base::ListValue& ids) {
+   }
+ }
+ 
++void PhoneSheet::ShowNormalWindow() {
++  if (BrowserWindowInterface* const normal =
++          FindBrowser(/*is_private=*/false)) {
++    normal->GetWindow()->Show();
++    normal->GetWindow()->Activate();
++  } else {
++    chrome::ExecuteCommand(browser_, IDC_NEW_WINDOW);
++  }
++}
++
+ void PhoneSheet::Run(std::string_view command) {
+   content::WebContents* const website =
+       browser_->GetTabStripModel()->GetActiveWebContents();
+@@ -484,7 +522,11 @@ void PhoneSheet::ToggleDesktopSite() {
+     name.ua_string_override = embedder_support::BuildUserAgentFromOSAndProduct(
+         kDesktopPlatform, embedder_support::GetProductAndVersion());
+     name.ua_metadata_override = embedder_support::GetUserAgentMetadata();
++    // The hints say the same as the name: a desktop.
+     name.ua_metadata_override->mobile = false;
++    name.ua_metadata_override->platform = "Linux";
++    name.ua_metadata_override->model.clear();
++    name.ua_metadata_override->form_factors = {blink::kDesktopFormFactor};
+     website->SetUserAgentOverride(name, /*override_in_new_tabs=*/false);
+   }
+   entry->SetIsOverridingUserAgent(desktop);
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.h b/chrome/browser/ui/views/phone/phone_sheet.h
+index 93bdfc0..73f2c87 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.h
++++ b/chrome/browser/ui/views/phone/phone_sheet.h
+@@ -18,6 +18,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "chrome/browser/ui/thumbnails/thumbnail_tracker.h"
+ #include "chrome/browser/ui/views/phone/phone_files.h"
++#include "content/public/browser/web_contents_observer.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ #include "ui/views/widget/widget.h"
+ #include "ui/views/widget/widget_observer.h"
+@@ -39,7 +40,9 @@ class WebView;
+ // Shows chrome://phone over a whole browser window: the tab cards, the menu,
+ // the shield or the file chooser. phone.js describes what is said between the
+ // page and this class. The page is loaded at the first use and then kept.
+-class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
++class PhoneSheet : public TabStripModelObserver,
++                   public views::WidgetObserver,
++                   public content::WebContentsObserver {
+  public:
+   DECLARE_USER_DATA(PhoneSheet);
+ 
+@@ -84,11 +87,16 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+   void OnWidgetThemeChanged(views::Widget* widget) override;
+   void OnWidgetDestroying(views::Widget* widget) override;
+ 
++  // content::WebContentsObserver, for the page:
++  void PrimaryMainFrameRenderProcessGone(
++      base::TerminationStatus status) override;
++
+  private:
+   void Hide();
+   // Shows `view_` in the page, once that is loaded.
+   void ShowInPage();
+-  // What ShowInPage() asked for is on the screen of the page.
++  // What ShowInPage() asked for is on the screen of the page, or never will
++  // be.
+   void Reveal(bool drawn);
+   void UpdatePage();
+   base::DictValue GetState() const;
+@@ -102,6 +110,8 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+ 
+   void Select(int id);
+   void Close(const base::ListValue& ids);
++  // Brings the window of the normal tabs to the front, a new one if need be.
++  void ShowNormalWindow();
+   void Run(std::string_view command);
+   void OpenTab(bool is_private);
+   void ToggleDesktopSite();

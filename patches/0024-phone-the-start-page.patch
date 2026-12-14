@@ -1,0 +1,575 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 19:41:11 +0200
+Subject: [PATCH] phone: the start page
+
+A greeting, the sites visited most and the last pages, out of the history on
+the phone, in the colors of the theme.
+
+diff --git a/chrome/browser/browser_resources.grd b/chrome/browser/browser_resources.grd
+index b69c171..5d8e7aa 100644
+--- a/chrome/browser/browser_resources.grd
++++ b/chrome/browser/browser_resources.grd
+@@ -99,6 +99,9 @@
+       <include name="IDR_PHONE_HTML" file="resources\phone\phone.html" type="BINDATA" />
+       <include name="IDR_PHONE_CSS" file="resources\phone\phone.css" type="BINDATA" />
+       <include name="IDR_PHONE_JS" file="resources\phone\phone.js" type="BINDATA" />
++      <include name="IDR_PHONE_START_HTML" file="resources\phone\start.html" type="BINDATA" />
++      <include name="IDR_PHONE_START_CSS" file="resources\phone\start.css" type="BINDATA" />
++      <include name="IDR_PHONE_START_JS" file="resources\phone\start.js" type="BINDATA" />
+       <if expr="is_chromeos">
+         <include name="IDR_CHROME_APP_MANIFEST" file="resources\chrome_app\manifest.json" type="BINDATA" />
+         <include name="IDR_URL_MOJOM_LITE_JS" file="${root_gen_dir}\url\mojom\url.mojom-lite.js" use_base_dir="false" type="BINDATA" />
+diff --git a/chrome/browser/resources/phone/start.css b/chrome/browser/resources/phone/start.css
+new file mode 100644
+index 0000000..eecc99c
+--- /dev/null
++++ b/chrome/browser/resources/phone/start.css
+@@ -0,0 +1,30 @@
++/* Copyright 2026 The Helium Jolla Authors
++ * Use of this source code is governed by a GPL-3.0 license that can be
++ * found in the LICENSE file. */
++
++/* The browser sends the colors of the phone's theme, see start.js. */
++:root {
++  --page: #16161E;
++  --bar: #1F202D;
++  --pill: #32374F;
++  --on: #D5DCFA;
++  --sub: #A7AED2;
++  --accent: #7AA2F7;
++}
++
++* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
++[hidden] { display: none !important; }
++body { padding: 84px 0 24px; background: var(--page); color: var(--on); font: 500 15px/1.45 system-ui, sans-serif; }
++h1 { font-size: 30px; font-weight: 700; letter-spacing: -.03em; text-align: center; margin-bottom: 8px; }
++#about { color: var(--sub); font-size: 14px; text-align: center; margin-bottom: 28px; padding: 0 24px; }
++a { color: inherit; text-decoration: none; border-radius: 16px; }
++a:focus-visible { outline: 2px solid var(--accent); }
++a span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
++#sites { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 0; padding: 0 14px; }
++#sites a { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 12px; padding: 4px 0; }
++#sites img { width: 56px; height: 56px; padding: 14px; border-radius: 28px; background: var(--pill); }
++#sites span { max-width: 100%; padding: 0 4px; }
++#reading { margin: 32px 18px 0; background: var(--bar); border-radius: 24px; padding: 16px 18px 8px; }
++h2 { font-size: 14px; font-weight: 600; color: var(--sub); margin-bottom: 6px; }
++#reading a { display: flex; align-items: center; gap: 12px; height: 48px; }
++#reading img { width: 28px; height: 28px; padding: 4px; border-radius: 14px; background: var(--pill); flex: none; }
+diff --git a/chrome/browser/resources/phone/start.html b/chrome/browser/resources/phone/start.html
+new file mode 100644
+index 0000000..7a070ef
+--- /dev/null
++++ b/chrome/browser/resources/phone/start.html
+@@ -0,0 +1,16 @@
++<!doctype html>
++<!-- Copyright 2026 The Helium Jolla Authors
++     Use of this source code is governed by a GPL-3.0 license that can be
++     found in the LICENSE file. -->
++<html lang="en">
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width">
++<title>New Tab</title>
++<link rel="stylesheet" href="start.css">
++<h1 id="greeting"></h1>
++<p id="about"></p>
++<nav id="sites" aria-label="Most Visited"></nav>
++<section id="reading" hidden>
++  <h2>Continue Reading</h2>
++</section>
++<script src="start.js"></script>
+diff --git a/chrome/browser/resources/phone/start.js b/chrome/browser/resources/phone/start.js
+new file mode 100644
+index 0000000..309349b
+--- /dev/null
++++ b/chrome/browser/resources/phone/start.js
+@@ -0,0 +1,71 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++// @ts-check
++
++/**
++ * The page of a new tab (chrome://phone-start). It says "ready", and the
++ * browser calls show() then and whenever the theme changes.
++ *
++ * @typedef {{url: string, title: string}} Page
++ * @typedef {{isPrivate: boolean, colors: Object<string, string>,
++ *            sites: Page[], reading: Page[]}} Start
++ */
++
++/** @param {string} id */
++function find(id) {
++  const found = document.getElementById(id);
++  if (!found) {
++    throw new Error(id);
++  }
++  return found;
++}
++
++/** @param {number} hour */
++function greet(hour) {
++  return hour < 5 || hour >= 18 ? 'Good Evening' :
++      hour < 12                 ? 'Good Morning' :
++                                  'Good Afternoon';
++}
++
++/** @param {Page} page */
++function link({url, title}) {
++  const a = document.createElement('a');
++  a.href = url;
++  const icon = document.createElement('img');
++  icon.alt = '';
++  icon.src = 'chrome://favicon2/?size=32&scaleFactor=2x&pageUrl=' +
++      encodeURIComponent(url);
++  const name = document.createElement('span');
++  name.textContent = title;
++  a.append(icon, name);
++  return a;
++}
++
++Object.assign(window, {
++  start: {
++    /** @param {Start} state */
++    show({isPrivate, colors, sites, reading}) {
++      for (const [name, color] of Object.entries(colors)) {
++        document.documentElement.style.setProperty(`--${name}`, color);
++      }
++      document.title = isPrivate ? 'Private Tab' : 'New Tab';
++      const now = new Date();
++      find('greeting').textContent =
++          isPrivate ? 'Private Tab' : greet(now.getHours());
++      find('about').textContent = isPrivate ?
++          'Not saved: history, cookies and what you type. ' +
++              'Downloads and bookmarks stay.' :
++          now.toLocaleDateString(
++              'en-US', {weekday: 'long', month: 'long', day: 'numeric'});
++      find('sites').replaceChildren(...sites.map(link));
++      const list = find('reading');
++      list.hidden = reading.length === 0;
++      list.querySelectorAll('a').forEach(a => a.remove());
++      list.append(...reading.map(link));
++    },
++  },
++});
++// @ts-ignore: not in an ordinary browser
++window.chrome.send('ready');
+diff --git a/chrome/browser/search/BUILD.gn b/chrome/browser/search/BUILD.gn
+index efb634c..05e3be4 100644
+--- a/chrome/browser/search/BUILD.gn
++++ b/chrome/browser/search/BUILD.gn
+@@ -23,6 +23,7 @@ source_set("search") {
+     "//chrome/browser/search_engines",
+     "//chrome/browser/supervised_user",
+     "//chrome/browser/themes",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/common",
+     "//components/google/core/common",
+     "//components/search",
+diff --git a/chrome/browser/search/search.cc b/chrome/browser/search/search.cc
+index b782f3b..fa93042 100644
+--- a/chrome/browser/search/search.cc
++++ b/chrome/browser/search/search.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/search_engines/template_url_service_factory.h"
+ #include "chrome/browser/search_engines/ui_thread_search_terms_data.h"
+ #include "chrome/browser/supervised_user/supervised_user_url_filtering_service_factory.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/common/url_constants.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/google/core/common/google_util.h"
+@@ -141,6 +142,12 @@ struct NewTabURLDetails {
+       : url(url), state(state) {}
+ 
+   static NewTabURLDetails ForProfile(Profile* profile) {
++#if BUILDFLAG(IS_LINUX)
++    if (phone_ui::IsEnabled()) {
++      // In private windows too.
++      return NewTabURLDetails(GURL("chrome://phone-start"), NEW_TAB_URL_VALID);
++    }
++#endif
+     // Incognito and Guest profiles have their own New Tab.
+     // This function may also be called by other off-the-record profiles that
+     // can exceptionally open a browser window.
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+index afc6891..4986254 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -986,6 +986,11 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
+ 
+ bool BrowserWebContentsDelegate::ShouldFocusLocationBarByDefault(
+     content::WebContents* source) {
++  // It would open the keyboard over the start page.
++  if (PhoneBarSlide::From(&*browser_)) {
++    return false;
++  }
++
+   // Navigations in background tabs shouldn't change the focus state of the
+   // omnibox, since it's associated with the foreground tab.
+   if (source != browser_->GetTabStripModel()->GetActiveWebContents()) {
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index cf709f3..9040e43 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -41,6 +41,8 @@ source_set("phone_sheet") {
+     "phone_page_ui.h",
+     "phone_sheet.cc",
+     "phone_sheet.h",
++    "phone_start_ui.cc",
++    "phone_start_ui.h",
+   ]
+   public_deps = [
+     "//base",
+@@ -54,6 +56,7 @@ source_set("phone_sheet") {
+     "//chrome/app:command_ids",
+     "//chrome/browser:resources",
+     "//chrome/browser/extensions",
++    "//chrome/browser/history",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ssl",
+     "//chrome/browser/ui:browser_commands",
+@@ -69,14 +72,19 @@ source_set("phone_sheet") {
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/views:theme_copying_widget",
+     "//chrome/browser/ui/views/frame:browser_view_header",
++    "//chrome/browser/ui/webui:favicon_source",
+     "//chrome/browser/ui/webui:webui_util",
+     "//components/embedder_support:user_agent",
+     "//components/favicon/content",
++    "//components/favicon_base",
+     "//components/helium_services",
++    "//components/history/core/browser",
++    "//components/keyed_service/core",
+     "//components/security_state/core",
+     "//components/tabs:public",
+     "//extensions/browser",
+     "//extensions/common",
++    "//net",
+     "//services/network/public/mojom",
+     "//skia",
+     "//third_party/blink/public/common",
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.cc b/chrome/browser/ui/views/phone/phone_sheet.cc
+index 826d470..3d99136 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.cc
++++ b/chrome/browser/ui/views/phone/phone_sheet.cc
+@@ -83,8 +83,9 @@ std::string GetIcon(content::WebContents* contents) {
+   return webui::GetBitmapDataUrl(driver->GetFavicon().AsBitmap());
+ }
+ 
+-// The names are those of the variables in phone.css.
+-base::DictValue GetColors(bool is_private) {
++}  // namespace
++
++base::DictValue GetPhoneCssColors(bool is_private) {
+   const PhoneColors& colors = GetPhoneColors(is_private);
+   auto css = [](SkColor color) {
+     return base::StringPrintf("#%06X", color & 0xFFFFFF);
+@@ -99,8 +100,6 @@ base::DictValue GetColors(bool is_private) {
+       .Set("on-accent", css(colors.on_accent));
+ }
+ 
+-}  // namespace
+-
+ PhoneSheet::PhoneSheet(BrowserWindowInterface* browser)
+     : browser_(browser), user_data_(browser->GetUnownedUserDataHost(), *this) {
+   // These pages are made for wide windows and would be cut off at the right.
+@@ -127,6 +126,7 @@ PhoneSheet* PhoneSheet::From(BrowserWindowInterface* browser) {
+ 
+ void PhoneSheet::Show(std::string_view view) {
+   view_ = view;
++  shows_private_ = browser_->GetProfile()->IsOffTheRecord();
+   if (!widget_) {
+     views::Widget* const window =
+         BrowserView::GetBrowserViewForBrowser(browser_)->GetWidget();
+@@ -178,6 +178,11 @@ void PhoneSheet::OnMessage(std::string_view name, const base::Value& argument) {
+     ShowInPage();
+   } else if (name == "hide") {
+     Hide();
++  } else if (name == "kind" && argument.is_bool()) {
++    shows_private_ = argument.GetBool();
++    if (on_change_) {
++      on_change_.Run();
++    }
+   } else if (name == "select" && argument.is_int()) {
+     Select(argument.GetInt());
+   } else if (name == "close" && argument.is_list()) {
+@@ -293,7 +298,8 @@ base::DictValue PhoneSheet::GetState() const {
+           .Set("tabs", std::move(all_tabs))
+           .Set("isPrivate", browser_->GetProfile()->IsOffTheRecord())
+           .Set("safeTop", phone_ui::SafeTop())
+-          .Set("colors", GetColors(browser_->GetProfile()->IsOffTheRecord()));
++          .Set("colors", GetPhoneCssColors(/*is_private=*/false))
++          .Set("privateColors", GetPhoneCssColors(/*is_private=*/true));
+ 
+   content::WebContents* const website =
+       browser_->GetTabStripModel()->GetActiveWebContents();
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.h b/chrome/browser/ui/views/phone/phone_sheet.h
+index 8b35a01..b5ae8e1 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.h
++++ b/chrome/browser/ui/views/phone/phone_sheet.h
+@@ -34,6 +34,9 @@ namespace views {
+ class WebView;
+ }
+ 
++// For the pages of the phone interface. The names are those in phone.css.
++base::DictValue GetPhoneCssColors(bool is_private);
++
+ // Shows chrome://phone over a whole browser window: the tab cards, the menu or
+ // the shield. phone.js describes what is said between the page and this class.
+ // The page is loaded at the first use and then kept.
+@@ -52,7 +55,11 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+ 
+   // What is shown, or empty.
+   const std::string& view() const { return view_; }
+-  // `callback` runs after each Show() and Hide().
++  // Whether the tab cards that are shown are the private ones. They have the
++  // colors of their kind, whatever window they are shown in.
++  bool shows_private() const { return shows_private_; }
++  // `callback` runs after each Show() and Hide(), and for another kind of
++  // cards.
+   void SetChangeCallback(base::RepeatingClosure callback) {
+     on_change_ = std::move(callback);
+   }
+@@ -102,6 +109,7 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+   raw_ptr<views::WebView> web_view_ = nullptr;
+   bool ready_ = false;
+   std::string view_;
++  bool shows_private_ = false;
+   base::RepeatingClosure on_change_;
+   // Only while the tab cards are shown.
+   std::unique_ptr<ThumbnailTracker> pictures_;
+diff --git a/chrome/browser/ui/views/phone/phone_start_ui.cc b/chrome/browser/ui/views/phone/phone_start_ui.cc
+new file mode 100644
+index 0000000..f08b5a9
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_start_ui.cc
+@@ -0,0 +1,172 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_start_ui.h"
++
++#include <algorithm>
++#include <memory>
++#include <set>
++#include <string>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/memory/weak_ptr.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/cancelable_task_tracker.h"
++#include "base/values.h"
++#include "chrome/browser/history/history_service_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/views/phone/phone_sheet.h"
++#include "chrome/browser/ui/webui/favicon_source.h"
++#include "chrome/common/webui_url_constants.h"
++#include "chrome/grit/browser_resources.h"
++#include "components/favicon_base/favicon_url_parser.h"
++#include "components/history/core/browser/history_service.h"
++#include "components/history/core/browser/history_types.h"
++#include "content/public/browser/url_data_source.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_ui.h"
++#include "content/public/browser/web_ui_data_source.h"
++#include "content/public/browser/web_ui_message_handler.h"
++#include "content/public/common/url_constants.h"
++#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
++#include "services/network/public/mojom/content_security_policy.mojom.h"
++#include "url/gurl.h"
++
++namespace {
++
++constexpr char kHost[] = "phone-start";
++constexpr size_t kSites = 8;
++constexpr size_t kPages = 3;
++
++// Two pages of one site do not both need a place.
++std::string GetSite(const GURL& url) {
++  const std::string domain =
++      net::registry_controlled_domains::GetDomainAndRegistry(
++          url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
++  return domain.empty() ? url.GetHost() : domain;
++}
++
++class PhoneStartHandler : public content::WebUIMessageHandler,
++                          public content::WebContentsObserver {
++ public:
++  // content::WebUIMessageHandler:
++  void RegisterMessages() override {
++    Observe(web_ui()->GetWebContents());
++    web_ui()->RegisterMessageCallback(
++        "ready", base::BindRepeating(&PhoneStartHandler::OnReady,
++                                     base::Unretained(this)));
++  }
++  void OnJavascriptDisallowed() override { tracker_.TryCancelAll(); }
++
++  // content::WebContentsObserver:
++  void OnColorProviderChanged() override { Show(); }
++
++ private:
++  void OnReady(const base::ListValue& arguments) {
++    AllowJavascript();
++    sites_.clear();
++    pages_.clear();
++    history::HistoryService* const history =
++        HistoryServiceFactory::GetForProfile(
++            profile(), ServiceAccessType::EXPLICIT_ACCESS);
++    Show();
++    if (profile()->IsOffTheRecord() || !history) {
++      return;
++    }
++    history->QueryMostVisitedURLs(
++        kSites * 4,
++        base::BindOnce(&PhoneStartHandler::OnSites, base::Unretained(this)),
++        &tracker_);
++    history::QueryOptions options;
++    options.max_count = 40;
++    options.duplicate_policy = history::QueryOptions::REMOVE_ALL_DUPLICATES;
++    history->QueryHistory(
++        std::u16string(), options,
++        base::BindOnce(&PhoneStartHandler::OnPages, base::Unretained(this)),
++        &tracker_);
++  }
++
++  void OnSites(history::MostVisitedURLList urls) {
++    std::set<std::string> known;
++    for (const history::MostVisitedURL& site : urls) {
++      if (sites_.size() < kSites && site.url.SchemeIsHTTPOrHTTPS() &&
++          known.insert(GetSite(site.url)).second) {
++        // "wikipedia.org" is called Wikipedia.
++        std::string name = GetSite(site.url);
++        name.resize(std::min(name.find('.'), name.size()));
++        name[0] = base::ToUpperASCII(name[0]);
++        Append(sites_, site.url, name);
++      }
++    }
++    Show();
++  }
++
++  void OnPages(history::QueryResults results) {
++    std::set<std::string> known;
++    for (const history::URLResult& page : results) {
++      if (pages_.size() < kPages && page.url().SchemeIsHTTPOrHTTPS() &&
++          page.url().path().size() > 1 && !page.title().empty() &&
++          known.insert(GetSite(page.url())).second) {
++        Append(pages_, page.url(), base::UTF16ToUTF8(page.title()));
++      }
++    }
++    Show();
++  }
++
++  static void Append(base::ListValue& list,
++                     const GURL& url,
++                     const std::string& title) {
++    list.Append(base::DictValue().Set("url", url.spec()).Set("title", title));
++  }
++
++  void Show() {
++    if (!IsJavascriptAllowed()) {
++      return;
++    }
++    const bool is_private = profile()->IsOffTheRecord();
++    CallJavascriptFunction("start.show",
++                           base::DictValue()
++                               .Set("isPrivate", is_private)
++                               .Set("colors", GetPhoneCssColors(is_private))
++                               .Set("sites", sites_.Clone())
++                               .Set("reading", pages_.Clone()));
++  }
++
++  Profile* profile() { return Profile::FromWebUI(web_ui()); }
++
++  base::ListValue sites_;
++  base::ListValue pages_;
++  base::CancelableTaskTracker tracker_;
++};
++
++}  // namespace
++
++PhoneStartUIConfig::PhoneStartUIConfig()
++    : DefaultWebUIConfig(content::kChromeUIScheme, kHost) {}
++
++bool PhoneStartUIConfig::IsWebUIEnabled(
++    content::BrowserContext* browser_context) {
++  return phone_ui::IsEnabled();
++}
++
++PhoneStartUI::PhoneStartUI(content::WebUI* web_ui) : WebUIController(web_ui) {
++  Profile* const profile = Profile::FromWebUI(web_ui);
++  content::WebUIDataSource* const source =
++      content::WebUIDataSource::CreateAndAdd(profile, kHost);
++  source->SetDefaultResource(IDR_PHONE_START_HTML);
++  source->AddResourcePath("start.css", IDR_PHONE_START_CSS);
++  source->AddResourcePath("start.js", IDR_PHONE_START_JS);
++  source->OverrideContentSecurityPolicy(
++      network::mojom::CSPDirectiveName::ImgSrc, "img-src chrome://favicon2;");
++  content::URLDataSource::Add(
++      profile, std::make_unique<FaviconSource>(
++                   profile, chrome::FaviconUrlFormat::kFavicon2));
++  web_ui->AddMessageHandler(std::make_unique<PhoneStartHandler>());
++}
++
++PhoneStartUI::~PhoneStartUI() = default;
+diff --git a/chrome/browser/ui/views/phone/phone_start_ui.h b/chrome/browser/ui/views/phone/phone_start_ui.h
+new file mode 100644
+index 0000000..fbbc282
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_start_ui.h
+@@ -0,0 +1,30 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_START_UI_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_START_UI_H_
++
++#include "content/public/browser/web_ui_controller.h"
++#include "content/public/browser/webui_config.h"
++
++class PhoneStartUI;
++
++class PhoneStartUIConfig : public content::DefaultWebUIConfig<PhoneStartUI> {
++ public:
++  PhoneStartUIConfig();
++
++  // content::WebUIConfig:
++  bool IsWebUIEnabled(content::BrowserContext* browser_context) override;
++};
++
++// chrome://phone-start, the page of a new tab: a greeting, the sites that are
++// visited most and the last pages. All of it comes from the history on the
++// phone. search.cc puts it in the place of chrome://newtab.
++class PhoneStartUI : public content::WebUIController {
++ public:
++  explicit PhoneStartUI(content::WebUI* web_ui);
++  ~PhoneStartUI() override;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_START_UI_H_
+diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+index 7fcae5d..08f73fc 100644
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/browser/glic/host/glic_ui.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_internals_ui.h"
+ #include "chrome/browser/ui/views/phone/phone_page_ui.h"
++#include "chrome/browser/ui/views/phone/phone_start_ui.h"
+ #include "chrome/browser/ui/webui/about/about_ui.h"
+ #include "chrome/browser/ui/webui/accessibility/accessibility_ui.h"
+ #include "chrome/browser/ui/webui/actor_internals/actor_internals_ui.h"
+@@ -274,6 +275,7 @@ void RegisterChromeWebUIConfigs() {
+   auto& map = content::WebUIConfigMap::GetInstance();
+   map.AddWebUIConfig(std::make_unique<AccessibilityUIConfig>());
+   map.AddWebUIConfig(std::make_unique<PhonePageUIConfig>());
++  map.AddWebUIConfig(std::make_unique<PhoneStartUIConfig>());
+   map.AddWebUIConfig(std::make_unique<AutofillInternalsUIConfig>());
+   map.AddWebUIConfig(std::make_unique<BluetoothInternalsUIConfig>());
+   map.AddWebUIConfig(

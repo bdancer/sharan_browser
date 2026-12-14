@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 16:53:12 +0200
+Subject: [PATCH] phone: an open lock without encryption, no address for
+ built-in pages, a button to clear the address
+
+The shield's sheet showed a closed lock for http. The address field showed helium://settings, and "Not secure" took the room of the address.
+
+diff --git a/chrome/browser/resources/phone/phone.html b/chrome/browser/resources/phone/phone.html
+index 7975029..ac28a10 100644
+--- a/chrome/browser/resources/phone/phone.html
++++ b/chrome/browser/resources/phone/phone.html
+@@ -28,6 +28,7 @@
+   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065" /><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /></symbol>
+   <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M11.46 20.846a12 12 0 0 1 -7.96 -14.846a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3a12 12 0 0 1 -.09 7.06" /><path d="M15 19l2 2l4 -4" /></symbol>
+   <symbol id="i-shield-off" viewBox="0 0 24 24"><path d="M17.67 17.667a12 12 0 0 1 -5.67 3.333a12 12 0 0 1 -8.5 -15c.794 .036 1.583 -.006 2.357 -.124m3.128 -.926a11.997 11.997 0 0 0 3.015 -1.95a12 12 0 0 0 8.5 3a12 12 0 0 1 -1.116 9.376" /><path d="M3 3l18 18" /></symbol>
++  <symbol id="i-lock-open" viewBox="0 0 24 24"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6" /><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0" /><path d="M8 11v-5a4 4 0 0 1 8 0" /></symbol>
+   <symbol id="i-lock" viewBox="0 0 24 24"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6" /><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0" /><path d="M8 11v-4a4 4 0 1 1 8 0v4" /></symbol>
+   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7l16 0" /><path d="M10 11l0 6" /><path d="M14 11l0 6" /><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12" /><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3" /></symbol>
+   <symbol id="i-image" viewBox="0 0 24 24"><path d="M15 8h.01" /><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12" /><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5" /><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" /></symbol>
+diff --git a/chrome/browser/resources/phone/phone.js b/chrome/browser/resources/phone/phone.js
+index 3efedec..1ac238c 100644
+--- a/chrome/browser/resources/phone/phone.js
++++ b/chrome/browser/resources/phone/phone.js
+@@ -244,6 +244,8 @@ function drawSheets() {
+   get('#blockAds', HTMLElement).ariaChecked = String(state.blocksAds);
+   get('#connection span', HTMLElement).textContent =
+       state.secure ? 'Connection Is Secure' : 'Connection Is Not Secure';
++  get('#connection use', SVGUseElement)
++      .setAttribute('href', state.secure ? '#i-lock' : '#i-lock-open');
+ }
+ 
+ function draw() {
+diff --git a/chrome/browser/ui/toolbar/BUILD.gn b/chrome/browser/ui/toolbar/BUILD.gn
+index 99435e4..cba1ea4 100644
+--- a/chrome/browser/ui/toolbar/BUILD.gn
++++ b/chrome/browser/ui/toolbar/BUILD.gn
+@@ -24,6 +24,7 @@ source_set("toolbar") {
+     "//chrome/browser/ui/login",
+     "//chrome/common",
+     "//chrome/common:constants",
++    "//chrome/common/phone:switch",
+     "//components/contextual_tasks/public:feature_list",
+     "//components/google/core/common",
+     "//components/offline_pages/buildflags",
+diff --git a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
+index 321aabc..424f080 100644
+--- a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
++++ b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.h"
+ 
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
+@@ -16,6 +17,7 @@
+ #include "chrome/browser/search_engines/template_url_service_factory.h"
+ #include "chrome/browser/ssl/chrome_security_state_util.h"
+ #include "chrome/browser/ui/login/login_tab_helper.h"
++#include "chrome/common/phone/phone_switch.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/common/url_constants.h"
+ #include "chrome/common/webui_url_constants.h"
+@@ -130,6 +132,14 @@ bool ChromeLocationBarModelDelegate::ShouldDisplayURL() const {
+     return false;
+   }
+ 
++  // The browser's own pages (settings, history, ...) have their name on them.
++  // An address would only show the scheme and sign of the engine.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          phone_ui::kPhoneUiSwitch) &&
++      entry->GetVirtualURL().SchemeIs(content::kChromeUIScheme)) {
++    return false;
++  }
++
+ #if !BUILDFLAG(IS_ANDROID)
+   if (IsContextualTasksPage()) {
+     return false;
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+index 470adc1..e234733 100644
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -2352,11 +2352,13 @@ void LocationBarView::OnChangedImpl(bool suppress_animations) {
+ 
+   location_icon_view_->Update(suppress_animations,
+                               ShouldUsePopupOpenAppearance());
++  // On a phone whenever something was typed: the keyboard is the shell's and
++  // is not known here.
+   clear_all_button_->SetVisible(
+       omnibox_view_ &&
+       GetOmniboxController()->edit_model()->user_input_in_progress() &&
+       !omnibox_view_->GetText().empty() &&
+-      IsVirtualKeyboardVisible(GetWidget()));
++      (phone_ui::IsEnabled() || IsVirtualKeyboardVisible(GetWidget())));
+   if (phone_shield_button_) {
+     phone_shield_button_->Update(
+         GetWebContents(),
+diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+index c18d0a3..26771e1 100644
+--- a/chrome/browser/ui/views/location_bar/location_icon_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+@@ -16,6 +16,7 @@
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/page_info/page_info_dialog.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/view_ids.h"
+ #include "chrome/browser/ui/views/location_bar/icon_label_bubble_view.h"
+@@ -245,6 +246,10 @@ const views::InkDrop* LocationIconView::get_ink_drop_for_testing() {
+ }
+ 
+ std::u16string LocationIconView::GetText() const {
++  if (phone_ui::IsEnabled()) {
++    // "Not secure" would leave no room for the address. The sign says it.
++    return std::u16string();
++  }
+   return location_bar::GetSecurityChipText(delegate_->GetLocationBarModel(),
+                                            delegate_->GetWebContents(),
+                                            delegate_->IsEditingOrEmpty());

@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 15:27:30 +0200
+Subject: [PATCH] wayland: draw through wl_egl_window at the rate of the screen
+
+wl_output.mode says the refresh rate, WaylandOutput threw it away and
+GLSurfaceWayland had no VSyncProvider. The presentation feedback then carried an
+interval of 0 and viz kept its default of 60 Hz. --disable-frame-rate-limit is no
+way around it: it replaces the frame timer by BackToBackBeginFrameSource, which
+has no clock at all, and requestAnimationFrame runs at any speed.
+
+diff --git a/ui/ozone/platform/wayland/gpu/gl_surface_wayland.cc b/ui/ozone/platform/wayland/gpu/gl_surface_wayland.cc
+index 1b51f06..049e556 100644
+--- a/ui/ozone/platform/wayland/gpu/gl_surface_wayland.cc
++++ b/ui/ozone/platform/wayland/gpu/gl_surface_wayland.cc
+@@ -13,12 +13,43 @@
+ #include "third_party/angle/include/EGL/egl.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/presentation_feedback.h"
++#include "ui/gfx/vsync_provider.h"
+ #include "ui/gl/gl_surface_presentation_helper.h"
+ #include "ui/ozone/common/egl_util.h"
++#include "ui/ozone/platform/wayland/host/wayland_output.h"
+ #include "ui/ozone/platform/wayland/host/wayland_window.h"
+ 
+ namespace ui {
+ 
++namespace {
++
++// Tells viz how long a frame of the screen lasts, as
++// XrandrIntervalOnlyVSyncProvider does on X11. Read for every frame: the user
++// can change the rate while the window is open.
++class IntervalOnlyVSyncProvider : public gfx::VSyncProvider {
++ public:
++  void GetVSyncParameters(UpdateVSyncCallback callback) override {
++    base::TimeTicks timebase;
++    base::TimeDelta interval;
++    if (GetVSyncParametersIfAvailable(&timebase, &interval)) {
++      std::move(callback).Run(timebase, interval);
++    }
++  }
++  bool GetVSyncParametersIfAvailable(base::TimeTicks* timebase,
++                                     base::TimeDelta* interval) override {
++    // 0 (not known) leaves viz at its default of 60 Hz.
++    const int32_t millihertz = WaylandOutput::GetRefreshRateMilliHertz();
++    *timebase = base::TimeTicks();
++    *interval = millihertz > 0 ? base::Seconds(1000) / millihertz
++                               : base::TimeDelta();
++    return true;
++  }
++  bool SupportGetVSyncParametersIfAvailable() const override { return true; }
++  bool IsHWClock() const override { return false; }
++};
++
++}  // namespace
++
+ void EGLWindowDeleter::operator()(wl_egl_window* egl_window) {
+   wl_egl_window_destroy(egl_window);
+ }
+@@ -44,6 +75,15 @@ GLSurfaceWayland::GLSurfaceWayland(gl::GLDisplayEGL* display,
+   window_->root_surface()->ForceImmediateStateApplication();
+ }
+ 
++std::unique_ptr<gfx::VSyncProvider>
++GLSurfaceWayland::CreateVsyncProviderInternal() {
++  return std::make_unique<IntervalOnlyVSyncProvider>();
++}
++
++gl::EGLTimestampClient* GLSurfaceWayland::GetEGLTimestampClient() {
++  return nullptr;
++}
++
+ bool GLSurfaceWayland::Resize(const gfx::Size& size,
+                               float scale_factor,
+                               const gfx::ColorSpace& color_space,
+diff --git a/ui/ozone/platform/wayland/gpu/gl_surface_wayland.h b/ui/ozone/platform/wayland/gpu/gl_surface_wayland.h
+index 18e333d..08b1a8a 100644
+--- a/ui/ozone/platform/wayland/gpu/gl_surface_wayland.h
++++ b/ui/ozone/platform/wayland/gpu/gl_surface_wayland.h
+@@ -52,6 +52,13 @@ class GLSurfaceWayland : public gl::NativeViewGLSurfaceEGL {
+                                 PresentationCallback callback,
+                                 gfx::FrameData data) override;
+ 
++ protected:
++  // gl::NativeViewGLSurfaceEGL:
++  std::unique_ptr<gfx::VSyncProvider> CreateVsyncProviderInternal() override;
++  // None: the Android driver announces EGL_ANDROID_get_frame_timestamps, but has
++  // no timestamps for a wl_egl_window, and Chromium then assumes 60 Hz.
++  gl::EGLTimestampClient* GetEGLTimestampClient() override;
++
+  private:
+   ~GLSurfaceWayland() override;
+ 
+diff --git a/ui/ozone/platform/wayland/host/wayland_output.cc b/ui/ozone/platform/wayland/host/wayland_output.cc
+index fd0c71e..e7de613 100644
+--- a/ui/ozone/platform/wayland/host/wayland_output.cc
++++ b/ui/ozone/platform/wayland/host/wayland_output.cc
+@@ -6,6 +6,8 @@
+ 
+ #include <xdg-output-unstable-v1-client-protocol.h>
+ 
++#include <atomic>
++
+ #include "base/logging.h"
+ #include "base/strings/string_util.h"
+ #include "ui/display/display.h"
+@@ -22,6 +24,8 @@ namespace ui {
+ namespace {
+ constexpr uint32_t kMinVersion = 2;
+ constexpr uint32_t kMaxVersion = 4;
++
++std::atomic<int32_t> g_refresh_millihertz = 0;
+ }  // namespace
+ 
+ using Metrics = WaylandOutput::Metrics;
+@@ -146,6 +150,11 @@ void WaylandOutput::Initialize(Delegate* delegate) {
+   wl_output_add_listener(output_.get(), &kOutputListener, this);
+ }
+ 
++// static
++int32_t WaylandOutput::GetRefreshRateMilliHertz() {
++  return g_refresh_millihertz.load(std::memory_order_relaxed);
++}
++
+ const Metrics& WaylandOutput::GetMetrics() const {
+   return metrics_;
+ }
+@@ -231,6 +240,7 @@ void WaylandOutput::OnMode(void* data,
+   auto* self = static_cast<WaylandOutput*>(data);
+   if (self && (flags & WL_OUTPUT_MODE_CURRENT)) {
+     self->physical_size_ = gfx::Size(width, height);
++    g_refresh_millihertz.store(refresh, std::memory_order_relaxed);
+   }
+ }
+ 
+diff --git a/ui/ozone/platform/wayland/host/wayland_output.h b/ui/ozone/platform/wayland/host/wayland_output.h
+index ad21964..51007db 100644
+--- a/ui/ozone/platform/wayland/host/wayland_output.h
++++ b/ui/ozone/platform/wayland/host/wayland_output.h
+@@ -43,6 +43,11 @@ class WaylandOutput : public wl::GlobalObjectRegistrar<WaylandOutput> {
+ 
+   // All parameters are in DIP screen coordinates/units except |physical_size|,
+   // which is in physical pixels.
++  // Refresh rate of the current mode in mHz, 0 when the compositor did not say.
++  // Any thread. ponytail: one value for all outputs, the phone has one screen;
++  // put it into Metrics when there is a second.
++  static int32_t GetRefreshRateMilliHertz();
++
+   struct Metrics {
+     // TODO(aluh): Remove explicit constructors/destructor to enable aggregate
+     // initialization if chromium-style check for complex struct is removed.

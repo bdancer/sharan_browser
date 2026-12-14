@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 15:27:26 +0200
+Subject: [PATCH] wayland: export libwayland-client from the browser
+
+Chromium links its own libwayland-client and hides it. With the GPU code in the
+browser process, the Wayland plugin of libhybris then works on Chromium's
+wl_display with the system's copy of the library: two versions with different
+private structures, and windows stop updating. With wl_* exported, the plugin
+finds Chromium's functions first. Replaces libxl-pont.so and its address table.
+
+diff --git a/build/linux/chrome.map b/build/linux/chrome.map
+index 36542db..ec0c846 100644
+--- a/build/linux/chrome.map
++++ b/build/linux/chrome.map
+@@ -112,6 +112,11 @@ global:
+ 
+   v8dbg_*;
+ 
++  # libwayland-client. The phone's GPU driver (libhybris) calls wl_* on the
++  # wl_display that Chromium made. Exported, its calls land in Chromium's copy
++  # of the library, not in the system's, which has other private structures.
++  wl_*;
++
+ local:
+   *;
+ };
+diff --git a/third_party/wayland/BUILD.gn b/third_party/wayland/BUILD.gn
+index f6c0c1e..b59c093 100644
+--- a/third_party/wayland/BUILD.gn
++++ b/third_party/wayland/BUILD.gn
+@@ -208,7 +208,6 @@ if (!use_system_libwayland) {
+ 
+     configs -= [ "//build/config/compiler:chromium_code" ]
+     configs += [
+-      ":wayland_build_workaround_hide_symbols",
+       ":wayland_build_workaround_private_config",
+       "//build/config/compiler:no_chromium_code",
+       "//build/config/linux/libffi",

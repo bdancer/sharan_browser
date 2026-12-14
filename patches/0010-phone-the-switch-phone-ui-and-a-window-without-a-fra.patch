@@ -1,0 +1,295 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 16:34:12 +0200
+Subject: [PATCH] phone: the switch --phone-ui, and a window without a frame
+
+Adds phone_ui.h with the one switch of the phone interface and its
+measurements. With it, a browser window has no title bar, no window
+buttons and no shadow; the desktop layout is unchanged without it.
+
+diff --git a/chrome/browser/ui/phone/BUILD.gn b/chrome/browser/ui/phone/BUILD.gn
+new file mode 100644
+index 0000000..f086710
+--- /dev/null
++++ b/chrome/browser/ui/phone/BUILD.gn
+@@ -0,0 +1,11 @@
++# Copyright 2026 The Helium Jolla Authors
++# Use of this source code is governed by a GPL-3.0 license that can be
++# found in the LICENSE file.
++
++source_set("phone_ui") {
++  sources = [
++    "phone_ui.cc",
++    "phone_ui.h",
++  ]
++  deps = [ "//base" ]
++}
+diff --git a/chrome/browser/ui/phone/phone_ui.cc b/chrome/browser/ui/phone/phone_ui.cc
+new file mode 100644
+index 0000000..7e397b0
+--- /dev/null
++++ b/chrome/browser/ui/phone/phone_ui.cc
+@@ -0,0 +1,54 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/phone/phone_ui.h"
++
++#include "base/command_line.h"
++
++namespace phone_ui {
++
++namespace {
++
++// 66 px at a scale of 2.5 are 26.4.
++constexpr int kNotchHeight = 27;
++
++bool CoversScreen() {
++  static const bool covers =
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          kPhoneUiSwitch) == "full";
++  return covers;
++}
++
++}  // namespace
++
++bool IsEnabled() {
++  static const bool enabled =
++      base::CommandLine::ForCurrentProcess()->HasSwitch(kPhoneUiSwitch);
++  return enabled;
++}
++
++bool IsBarAtTop() {
++  static const bool top =
++      base::CommandLine::ForCurrentProcess()->HasSwitch(kBarAtTopSwitch);
++  return top;
++}
++
++int NotchBottom() {
++  return CoversScreen() ? kNotchHeight : 0;
++}
++
++int BarBottomPadding() {
++  if (IsBarAtTop()) {
++    return kBarPadding;
++  }
++  // Without the whole screen, the shell already keeps 8 of the 24 free.
++  return CoversScreen() ? 24 : 16;
++}
++
++int BarHeight() {
++  return (IsBarAtTop() ? SafeTop() : kBarPadding) + kPillHeight +
++         BarBottomPadding();
++}
++
++}  // namespace phone_ui
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+new file mode 100644
+index 0000000..41c9e8d
+--- /dev/null
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -0,0 +1,46 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_PHONE_PHONE_UI_H_
++#define CHROME_BROWSER_UI_PHONE_PHONE_UI_H_
++
++// The one switch of the phone interface and its measurements. Without
++// --phone-ui nothing in here has an effect and the desktop layout is untouched.
++// All sizes are in DIPs, for the 1032 px wide screen at a scale of 2.5.
++namespace phone_ui {
++
++// --phone-ui        the window has the area that the phone's shell leaves it,
++//                   which starts below the notch.
++// --phone-ui=full   the window covers the whole screen, notch included.
++inline constexpr char kPhoneUiSwitch[] = "phone-ui";
++// The address bar is at the bottom, unless this is given.
++inline constexpr char kBarAtTopSwitch[] = "phone-bar-top";
++
++inline constexpr int kPillHeight = 48;
++inline constexpr int kButtonWidth = 44;
++inline constexpr int kBarPadding = 8;
++inline constexpr int kBarSidePadding = 12;
++// Nothing of ours is nearer to the notch than this.
++inline constexpr int kNotchGap = 16;
++
++bool IsEnabled();
++bool IsBarAtTop();
++
++// The lower edge of the notch in the window: 0 if the window starts below it.
++int NotchBottom();
++
++// The first row in which our own interface may draw.
++inline int SafeTop() {
++  return NotchBottom() + kNotchGap;
++}
++
++// The space below the pill, with the one for the shell's swipe from the edge.
++int BarBottomPadding();
++
++// The height of the whole bar, paddings included.
++int BarHeight();
++
++}  // namespace phone_ui
++
++#endif  // CHROME_BROWSER_UI_PHONE_PHONE_UI_H_
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index 006ddb4..8585ad0 100644
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -2621,6 +2621,7 @@ if (is_linux) {
+       "//chrome/browser/profiles:profile",
+       "//chrome/browser/ui:browser_init_state",
+       "//chrome/browser/ui/browser_window",
++      "//chrome/browser/ui/phone:phone_ui",
+       "//chrome/browser/web_applications",
+       "//chrome/common:constants",
+       "//ui/ozone",
+@@ -2794,6 +2795,7 @@ source_set("opaque_browser_frame_view_layout") {
+     ":caption_button_placeholder_container",
+     "//base:i18n",
+     "//build:buildflag_header_h",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//ui/compositor",
+     "//ui/views",
+   ]
+@@ -2817,6 +2819,7 @@ if (!is_chromeos) {
+       "//chrome/browser/ui:layout_constants",
+       "//chrome/browser/ui/color:color_headers",
+       "//chrome/browser/ui/helium:helium_layout_state_controller",
++      "//chrome/browser/ui/phone:phone_ui",
+       "//chrome/browser/ui/views:tab_icon_view",
+       "//chrome/browser/ui/views/tabs:new_tab_button",
+       "//chrome/browser/ui/views/tabs:tab_strip",
+@@ -3264,6 +3267,7 @@ source_set("multi_contents_view_impl") {
+     "//chrome/browser/ui:sad_tab",
+     "//chrome/browser/ui:view_ids",
+     "//chrome/browser/ui/color:color_headers",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/read_anything:views",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/views/new_tab_footer",
+diff --git a/chrome/browser/ui/views/frame/browser_native_widget_aura_linux.cc b/chrome/browser/ui/views/frame/browser_native_widget_aura_linux.cc
+index 8e91e18..18e696c 100644
+--- a/chrome/browser/ui/views/frame/browser_native_widget_aura_linux.cc
++++ b/chrome/browser/ui/views/frame/browser_native_widget_aura_linux.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/browser/shell_integration_linux.h"
+ #include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+@@ -169,7 +170,8 @@ void BrowserNativeWidgetAuraLinux::ClientDestroyedWidget() {
+ }
+ 
+ bool BrowserNativeWidgetAuraLinux::ShouldDrawRestoredFrameShadow() const {
+-  return host_->SupportsClientFrameShadow() && UseCustomFrame();
++  return host_->SupportsClientFrameShadow() && UseCustomFrame() &&
++         !phone_ui::IsEnabled();
+ }
+ 
+ void BrowserNativeWidgetAuraLinux::OnUseCustomChromeFrameChanged() {
+diff --git a/chrome/browser/ui/views/frame/contents_web_view.cc b/chrome/browser/ui/views/frame/contents_web_view.cc
+index 184614e..1889f9f 100644
+--- a/chrome/browser/ui/views/frame/contents_web_view.cc
++++ b/chrome/browser/ui/views/frame/contents_web_view.cc
+@@ -7,6 +7,7 @@
+ #include "base/debug/dump_without_crashing.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/animations/common_animation_values.h"
+ #include "chrome/browser/ui/views/frame/safe_invoke/safe_invoke.h"
+ #include "chrome/browser/ui/views/frame/web_contents_close_handler.h"
+@@ -45,8 +46,11 @@ ContentsWebView::ContentsWebView(content::BrowserContext* browser_context)
+   // Draws the ContentsWebView background.
+   SetPaintToLayer(ui::LAYER_SOLID_COLOR);
+   SetProperty(views::kElementIdentifierKey, kContentsWebViewElementId);
+-  status_bubble_ = std::make_unique<StatusBubbleViews>(this);
+-  status_bubble_->Reposition();
++  // A finger doesn't hover over links, and the bubble would cover the bar.
++  if (!phone_ui::IsEnabled()) {
++    status_bubble_ = std::make_unique<StatusBubbleViews>(this);
++    status_bubble_->Reposition();
++  }
+   web_contents_close_handler_ = std::make_unique<WebContentsCloseHandler>(this);
+ }
+ 
+@@ -169,7 +173,7 @@ void ContentsWebView::SetWebContents(content::WebContents* web_contents) {
+ 
+   UpdateIsBlockedByModal();
+ 
+-  if (!status_bubble_) {
++  if (!status_bubble_ && !phone_ui::IsEnabled()) {
+     status_bubble_ = std::make_unique<StatusBubbleViews>(this);
+     status_bubble_->Reposition();
+   }
+diff --git a/chrome/browser/ui/views/frame/multi_contents_view.cc b/chrome/browser/ui/views/frame/multi_contents_view.cc
+index d3fcd60..e579c4d 100644
+--- a/chrome/browser/ui/views/frame/multi_contents_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/read_anything/read_anything_immersive_overlay_view.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/sad_tab_helper.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/view_ids.h"
+@@ -890,7 +891,7 @@ bool MultiContentsView::ShouldUseRoundedFrame() const {
+   const bool is_fullscreen = widget && widget->IsFullscreen();
+ #endif
+   return browser_view_->GetIsNormalType() && is_rounded_frame_pref_enabled_ &&
+-         !is_fullscreen;
++         !is_fullscreen && !phone_ui::IsEnabled();
+ }
+ 
+ bool MultiContentsView::IsTopChromeAttachedForBorder() const {
+diff --git a/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc b/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc
+index de30f86..6ee86e7 100644
+--- a/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc
++++ b/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/helium/helium_layout_state_controller.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/browser_widget.h"
+@@ -533,7 +534,7 @@ gfx::Size OpaqueBrowserFrameView::GetBrowserViewMinimumSize() const {
+ }
+ 
+ bool OpaqueBrowserFrameView::ShouldShowCaptionButtons() const {
+-  return GetShowWindowTitleBar();
++  return GetShowWindowTitleBar() && !phone_ui::IsEnabled();
+ }
+ 
+ void OpaqueBrowserFrameView::SetCaptionButtonsOpacity(float opacity) {
+diff --git a/chrome/browser/ui/views/frame/opaque_browser_frame_view_layout.cc b/chrome/browser/ui/views/frame/opaque_browser_frame_view_layout.cc
+index 3a1e37b..ed467a1 100644
+--- a/chrome/browser/ui/views/frame/opaque_browser_frame_view_layout.cc
++++ b/chrome/browser/ui/views/frame/opaque_browser_frame_view_layout.cc
+@@ -12,6 +12,7 @@
+ #include "base/i18n/rtl.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/frame/caption_button_placeholder_container.h"
+ #include "ui/compositor/layer.h"
+ #include "ui/views/controls/button/image_button.h"
+@@ -250,6 +251,9 @@ OpaqueBrowserFrameViewLayout::GetTopAreaPadding(
+ }
+ 
+ gfx::Insets OpaqueBrowserFrameViewLayout::RestoredFrameBorderInsets() const {
++  if (phone_ui::IsEnabled()) {
++    return gfx::Insets();
++  }
+   return gfx::Insets(kFrameBorderThickness);
+ }
+ 

@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 16:53:10 +0200
+Subject: [PATCH] wayland: a window that the shell hides draws nothing
+
+Sailfish's shell says through qt_surface_extension whether somebody sees a window. It was drawn all the time, as fast as the phone could, also behind another app. Now this is taken as X11's occlusion: websites are told, and the window's compositor stops. A window that has drawn nothing yet goes on, and one whose picture is being recorded too.
+
+diff --git a/ui/ozone/platform/wayland/host/qt_surface_extension.cc b/ui/ozone/platform/wayland/host/qt_surface_extension.cc
+index c2c9610..67b8f1d 100644
+--- a/ui/ozone/platform/wayland/host/qt_surface_extension.cc
++++ b/ui/ozone/platform/wayland/host/qt_surface_extension.cc
+@@ -10,6 +10,7 @@
+ #include "ui/ozone/platform/wayland/host/wayland_connection.h"
+ #include "ui/ozone/platform/wayland/host/wayland_surface.h"
+ #include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
++#include "ui/platform_window/platform_window_delegate.h"
+ 
+ namespace ui {
+ 
+@@ -37,7 +38,21 @@ void QtExtendedSurface::Raise() {
+ // static
+ void QtExtendedSurface::OnVisibility(void* data,
+                                      qt_extended_surface*,
+-                                     int32_t visible) {}
++                                     int32_t visible) {
++  // A QWindow::Visibility. Sailfish's shell sends Hidden (0) or Minimized (3)
++  // for a window that is not on the screen: another program is, or the
++  // display is off.
++  constexpr int32_t kHidden = 0;
++  constexpr int32_t kMinimized = 3;
++  auto* window = static_cast<QtExtendedSurface*>(data)->window_.get();
++  // A window that has drawn nothing yet draws on, whatever it is told: the
++  // shell shows a window only once it has a picture.
++  const bool hidden = (visible == kHidden || visible == kMinimized) &&
++                      window->root_surface()->has_buffer();
++  window->delegate()->OnOcclusionStateChanged(
++      hidden ? PlatformWindowOcclusionState::kHidden
++             : PlatformWindowOcclusionState::kVisible);
++}
+ 
+ // static
+ void QtExtendedSurface::OnProperty(void* data,
+diff --git a/ui/ozone/platform/wayland/host/qt_surface_extension.h b/ui/ozone/platform/wayland/host/qt_surface_extension.h
+index 7758f44..5e1bf27 100644
+--- a/ui/ozone/platform/wayland/host/qt_surface_extension.h
++++ b/ui/ozone/platform/wayland/host/qt_surface_extension.h
+@@ -17,7 +17,8 @@ class WaylandConnection;
+ class WaylandToplevelWindow;
+ 
+ // What Sailfish's compositor has in place of xdg_activation_v1: a window can
+-// ask to come to the front.
++// ask to come to the front. It also tells a window whether it is on the
++// screen.
+ class QtExtendedSurface {
+  public:
+   QtExtendedSurface(qt_extended_surface* surface,
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+index c031689..1ecfd81 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -84,6 +84,12 @@ bool WaylandToplevelWindow::CreateXdgToplevel() {
+     LOG(ERROR) << "Failed to create a XdgToplevel.";
+     return false;
+   }
++  // From the start: Sailfish's shell says through it when the window is
++  // hidden.
++  if (auto* extension = connection()->qt_surface_extension();
++      extension && !qt_extended_surface_) {
++    qt_extended_surface_ = extension->Extend(this);
++  }
+ 
+   xdg_toplevel_->SetAppId(app_id_);
+   xdg_toplevel_->SetTitle(window_title_);
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+index fe668e0..6e46fdf 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+@@ -9,6 +9,7 @@
+ #include <string>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/notimplemented.h"
+@@ -1155,7 +1156,30 @@ bool DesktopWindowTreeHostPlatform::OnRotateFocus(
+                                                              direction, reset);
+ }
+ 
++void DesktopWindowTreeHostPlatform::OnOcclusionStateChanged(
++    ui::PlatformWindowOcclusionState occlusion_state) {
++  // Tells the websites in the window that they are hidden: their animations
++  // and timers rest. Sound goes on.
++  aura::WindowTreeHostPlatform::OnOcclusionStateChanged(occlusion_state);
++  // On a phone the window's own drawing rests as well, as that of a minimized
++  // window does above: a hidden program must not use the battery. The switch
++  // is chrome/common/phone/phone_switch.h.
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("phone-ui")) {
++    return;
++  }
++  hidden_by_shell_ =
++      occlusion_state == ui::PlatformWindowOcclusionState::kHidden;
++  if (compositor() && !IsMinimized() &&
++      (!hidden_by_shell_ || video_capture_count_ == 0)) {
++    compositor()->SetVisible(!hidden_by_shell_);
++  }
++}
++
+ void DesktopWindowTreeHostPlatform::OnActivationChanged(bool active) {
++  if (active && hidden_by_shell_) {
++    // A window that gets the keys is on the screen, whatever was said.
++    OnOcclusionStateChanged(ui::PlatformWindowOcclusionState::kVisible);
++  }
+   if (WidgetActivationDelegate::Get()) {
+     return;
+   }
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
+index 22ee8fe..7530f66 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
+@@ -176,6 +176,8 @@ class VIEWS_EXPORT DesktopWindowTreeHostPlatform
+   bool OnRotateFocus(ui::PlatformWindowDelegate::RotateDirection direction,
+                      bool reset) override;
+   void OnActivationChanged(bool active) override;
++  void OnOcclusionStateChanged(
++      ui::PlatformWindowOcclusionState occlusion_state) override;
+   void OnPaintAsActiveChanged(bool paint_as_active) override;
+   std::optional<gfx::Size> GetMinimumSizeForWindow() const override;
+   std::optional<gfx::Size> GetMaximumSizeForWindow() const override;
+@@ -269,6 +271,9 @@ class VIEWS_EXPORT DesktopWindowTreeHostPlatform
+ 
+   int video_capture_count_ = 0;
+ 
++  // With --phone-ui: the phone's shell shows another program or nothing.
++  bool hidden_by_shell_ = false;
++
+   std::u16string window_title_;
+ 
+   // We can optionally have a parent which can order us to close, or own

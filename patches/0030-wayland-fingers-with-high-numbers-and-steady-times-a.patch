@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 17:35:39 +0200
+Subject: [PATCH] wayland: fingers with high numbers and steady times, and no
+ mouse on a phone
+
+
+diff --git a/ui/ozone/platform/wayland/host/wayland_screen.cc b/ui/ozone/platform/wayland/host/wayland_screen.cc
+index 4412497..2599a47 100644
+--- a/ui/ozone/platform/wayland/host/wayland_screen.cc
++++ b/ui/ozone/platform/wayland/host/wayland_screen.cc
+@@ -7,6 +7,7 @@
+ #include <set>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/notimplemented.h"
+ #include "base/observer_list.h"
+@@ -205,7 +206,13 @@ void WaylandScreen::AddOrUpdateDisplay(const WaylandOutput::Metrics& metrics) {
+            base::NotFatalUntil::M163);
+   display::Display::Rotation panel_rotation =
+       WaylandTransformToRotation(metrics.panel_transform);
+-  changed_display.set_panel_rotation(panel_rotation);
++  // Sailfish's shell tells in this way how the phone is held. It does not turn
++  // anything itself: the screen and its windows stay upright, see
++  // PhoneFullScreen. The switch is chrome/common/phone/phone_switch.h.
++  const bool is_phone =
++      base::CommandLine::ForCurrentProcess()->HasSwitch("phone-ui");
++  changed_display.set_panel_rotation(
++      is_phone ? display::Display::Rotation::ROTATE_0 : panel_rotation);
+ 
+   CHECK_GE(metrics.logical_transform, WL_OUTPUT_TRANSFORM_NORMAL,
+            base::NotFatalUntil::M163);
+@@ -216,8 +223,8 @@ void WaylandScreen::AddOrUpdateDisplay(const WaylandOutput::Metrics& metrics) {
+   changed_display.set_rotation(rotation);
+ 
+   gfx::Size size_in_pixels(metrics.physical_size);
+-  if (panel_rotation == display::Display::Rotation::ROTATE_90 ||
+-      panel_rotation == display::Display::Rotation::ROTATE_270) {
++  if (!is_phone && (panel_rotation == display::Display::Rotation::ROTATE_90 ||
++                    panel_rotation == display::Display::Rotation::ROTATE_270)) {
+     size_in_pixels.Transpose();
+   }
+   size_in_pixels.Enlarge(-metrics.physical_overscan_insets.width(),
+@@ -385,7 +392,11 @@ gfx::Point WaylandScreen::GetCursorScreenPoint() const {
+   auto* cursor_position = connection_->wayland_cursor_position();
+   auto* focused_window =
+       connection_->window_manager()->GetCurrentPointerOrTouchFocusedWindow();
+-  if (focused_window && cursor_position) {
++  // On a phone, that is where the last touch was. What lies there would look as
++  // if a mouse was over it.
++  const bool is_phone =
++      base::CommandLine::ForCurrentProcess()->HasSwitch("phone-ui");
++  if (focused_window && cursor_position && !is_phone) {
+     return gfx::ScaleToRoundedPoint(
+         cursor_position->GetCursorSurfacePoint(),
+         1.0f / focused_window->applied_state().ui_scale);
+diff --git a/ui/ozone/platform/wayland/host/wayland_touch.cc b/ui/ozone/platform/wayland/host/wayland_touch.cc
+index 9c90597..9bce30b 100644
+--- a/ui/ozone/platform/wayland/host/wayland_touch.cc
++++ b/ui/ozone/platform/wayland/host/wayland_touch.cc
+@@ -4,12 +4,17 @@
+ 
+ #include "ui/ozone/platform/wayland/host/wayland_touch.h"
+ 
++#include <algorithm>
++#include <array>
++
+ #include "base/logging.h"
+ #include "base/notimplemented.h"
+ #include "base/time/time.h"
++#include "ui/events/base_event_utils.h"
+ #include "ui/events/types/event_type.h"
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/ozone/common/features.h"
++#include "ui/ozone/platform/wayland/common/steady_ticks.h"
+ #include "ui/ozone/platform/wayland/common/wayland_util.h"
+ #include "ui/ozone/platform/wayland/host/wayland_connection.h"
+ #include "ui/ozone/platform/wayland/host/wayland_serial_tracker.h"
+@@ -26,6 +31,49 @@ wl::EventDispatchPolicy GetEventDispatchPolicy() {
+              : wl::EventDispatchPolicy::kImmediate;
+ }
+ 
++// Sailfish's compositor numbers touches from the start of the phone on.
++// Chromium takes 0 to 31: it measures no speed for a higher number, so that a
++// page would stop where the finger leaves it.
++class TouchIds {
++ public:
++  PointerId Get(int32_t id) {
++    auto place = std::ranges::find(ids_, id);
++    return place == ids_.end() ? kNoId : place - ids_.begin();
++  }
++  PointerId Add(int32_t id) {
++    auto place = std::ranges::find(ids_, kFree);
++    if (place == ids_.end()) {
++      return kNoId;
++    }
++    *place = id;
++    return place - ids_.begin();
++  }
++  void Remove(int32_t id) { std::ranges::replace(ids_, id, kFree); }
++  void Clear() { ids_.fill(kFree); }
++
++ private:
++  static constexpr int32_t kFree = -1;
++  static constexpr PointerId kNoId = 31;
++  std::array<int32_t, 10> ids_{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
++};
++
++TouchIds& GetTouchIds() {
++  static TouchIds ids;
++  return ids;
++}
++
++// The screen reports a moving finger at a steady rate. The compositor passes
++// that on between its other work, up to several milliseconds late. The speed of
++// the finger, and where the page has to be in a frame, are computed from the
++// time of each touch.
++base::TimeTicks GetMotionTime(bool is_first) {
++  static wl::SteadyTicks ticks;
++  if (is_first) {
++    ticks.Restart();
++  }
++  return ticks.Next(EventTimeForNow());
++}
++
+ }  // namespace
+ 
+ WaylandTouch::WaylandTouch(wl_touch* touch,
+@@ -58,8 +106,9 @@ void WaylandTouch::OnTouchDown(void* data,
+                                int32_t id,
+                                wl_fixed_t x,
+                                wl_fixed_t y) {
+-  if (!surface)
++  if (!surface) {
+     return;
++  }
+ 
+   auto* self = static_cast<WaylandTouch*>(data);
+   CHECK(self, base::NotFatalUntil::M163);
+@@ -74,7 +123,8 @@ void WaylandTouch::OnTouchDown(void* data,
+ 
+   self->delegate_->OnTouchPressEvent(
+       window, gfx::PointF(wl_fixed_to_double(x), wl_fixed_to_double(y)),
+-      wl::EventMillisecondsToTimeTicks(time), id, GetEventDispatchPolicy());
++      GetMotionTime(/*is_first=*/true), GetTouchIds().Add(id),
++      GetEventDispatchPolicy());
+ }
+ 
+ // static
+@@ -87,8 +137,10 @@ void WaylandTouch::OnTouchUp(void* data,
+   CHECK(self, base::NotFatalUntil::M163);
+ 
+   self->delegate_->OnTouchReleaseEvent(wl::EventMillisecondsToTimeTicks(time),
+-                                       id, GetEventDispatchPolicy(),
++                                       GetTouchIds().Get(id),
++                                       GetEventDispatchPolicy(),
+                                        /*is_synthesized=*/false);
++  GetTouchIds().Remove(id);
+ }
+ 
+ // static
+@@ -101,14 +153,15 @@ void WaylandTouch::OnTouchMotion(void* data,
+   auto* self = static_cast<WaylandTouch*>(data);
+   CHECK(self, base::NotFatalUntil::M163);
+ 
+-  const WaylandWindow* target = self->delegate_->GetTouchTarget(id);
++  const PointerId pointer_id = GetTouchIds().Get(id);
++  const WaylandWindow* target = self->delegate_->GetTouchTarget(pointer_id);
+   if (!target) {
+     LOG(WARNING) << "Touch event fired with wrong id";
+     return;
+   }
+   self->delegate_->OnTouchMotionEvent(
+       gfx::PointF(wl_fixed_to_double(x), wl_fixed_to_double(y)),
+-      wl::EventMillisecondsToTimeTicks(time), id, GetEventDispatchPolicy(),
++      GetMotionTime(/*is_first=*/false), pointer_id, GetEventDispatchPolicy(),
+       /*is_synthesized=*/false);
+ }
+ 
+@@ -135,6 +188,7 @@ void WaylandTouch::OnTouchCancel(void* data, wl_touch* touch) {
+   CHECK(self, base::NotFatalUntil::M163);
+ 
+   self->delegate_->OnTouchCancelEvent();
++  GetTouchIds().Clear();
+ }
+ 
+ // static

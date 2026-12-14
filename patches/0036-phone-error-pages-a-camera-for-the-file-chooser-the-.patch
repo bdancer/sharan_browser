@@ -1,0 +1,850 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 17:35:44 +0200
+Subject: [PATCH] phone: error pages, a camera for the file chooser, the pages'
+ first color
+
+
+diff --git a/chrome/browser/browser_resources.grd b/chrome/browser/browser_resources.grd
+index 217b0b8..4162133 100644
+--- a/chrome/browser/browser_resources.grd
++++ b/chrome/browser/browser_resources.grd
+@@ -103,6 +103,7 @@
+       <include name="IDR_PHONE_PAGES_HTML" file="resources\phone\pages.html" type="BINDATA" />
+       <include name="IDR_PHONE_PAGES_CSS" file="resources\phone\pages.css" type="BINDATA" />
+       <include name="IDR_PHONE_PAGES_JS" file="resources\phone\pages.js" type="BINDATA" />
++      <include name="IDR_PHONE_ERROR_CSS" file="resources\phone\error.css" type="BINDATA" />
+       <include name="IDR_PHONE_FRAME_JS" file="resources\phone\frame.js" type="BINDATA" />
+       <include name="IDR_PHONE_SETTINGS_JS" file="resources\phone\settings.js" type="BINDATA" />
+       <include name="IDR_PHONE_LISTS_JS" file="resources\phone\lists.js" type="BINDATA" />
+diff --git a/chrome/browser/resources/phone/error.css b/chrome/browser/resources/phone/error.css
+new file mode 100644
+index 0000000..f8a51ce
+--- /dev/null
++++ b/chrome/browser/resources/phone/error.css
+@@ -0,0 +1,41 @@
++/* Copyright 2026 The Helium Jolla Authors
++ * Use of this source code is governed by a GPL-3.0 license that can be
++ * found in the LICENSE file. */
++
++/* Over Chromium's own style of the pages for errors and warnings, with the
++ * colors of the phone's theme. See PhonePage. */
++body, body.neterror {
++  --background-color: var(--page);
++  --error-code-color: var(--sub);
++  --heading-color: var(--on);
++  --link-color: var(--accent);
++  --primary-button-fill-color: var(--accent);
++  --primary-button-fill-color-active: var(--accent);
++  --primary-button-text-color: var(--on-accent);
++  --quiet-background-color: var(--page);
++  --secondary-button-border-color: var(--pill);
++  --secondary-button-fill-color: var(--pill);
++  --secondary-button-hover-fill-color: var(--pill);
++  --secondary-button-text-color: var(--on);
++  --small-link-color: var(--accent);
++  --text-color: var(--sub);
++}
++button { min-height: 48px; border-radius: 24px !important; }
++/* What is told here is for a computer: its proxy, firewall and keys. */
++.neterror #suggestions-list, .neterror #details-button, .neterror #details { display: none; }
++
++/* chrome://credits */
++html:has(> body > .page-title) { background: var(--page); }
++html > body:has(> .page-title) { color: var(--on); }
++body:has(> .page-title) { margin: 24px 18px; font-size: 16px; }
++.page-title { font-size: 28px; line-height: 1.2; letter-spacing: -.02em; }
++#print-link, .show-all { display: none !important; }
++.product { margin-top: 10px; padding: 12px 14px 0; border-radius: 16px; background: var(--pill); }
++.product .title { float: none; display: block; margin: 0; font-size: 16px; font-weight: 500; }
++.product .show, .product .homepage { margin: 0 0 0 20px; color: var(--accent); line-height: 44px; text-decoration: none; }
++.product .homepage::before { content: none; }
++.product .homepage a { color: inherit; font-size: 0; text-decoration: none; }
++.product .homepage a::after { content: 'Website'; font-size: 16px; }
++label.show::after { content: 'License'; }
++label.show:has(input:checked)::after { content: 'Hide License'; }
++.license { padding: 0 0 14px; font-size: 14px; }
+diff --git a/chrome/browser/resources/phone/files.js b/chrome/browser/resources/phone/files.js
+index 9eca57f..9ef9f2f 100644
+--- a/chrome/browser/resources/phone/files.js
++++ b/chrome/browser/resources/phone/files.js
+@@ -10,11 +10,13 @@
+  *
+  *   openFolder: id            answered with phone.folder(folder)
+  *   choose: [id, ...]         and the sheet goes
++ *   takePhoto: null           opens the phone's camera
+  *
+  * @typedef {{id: number, name: string, type: string, kind: string,
+  *            size: number, time: number}} Entry
+  * @typedef {{id: number, title: string, entries: Entry[]}} Folder
+- * @typedef {{multiple: boolean, folder: boolean, photos: boolean}} Options
++ * @typedef {{multiple: boolean, folder: boolean, photos: boolean,
++ *            camera: boolean}} Options
+  */
+ 
+ import {dayText, get, icon, make, send, sizeText} from './util.js';
+@@ -26,13 +28,15 @@ const list = get('#fileList', HTMLElement);
+ const add = get('#addFiles', HTMLButtonElement);
+ 
+ /** @type {Options} */
+-let options = {multiple: false, folder: false, photos: false};
++let options = {multiple: false, folder: false, photos: false, camera: false};
+ /** The way to the folder that is shown. @type {Folder[]} */
+ let path = [];
+ /** The one that is waited for. */
+ let wanted = PLACES;
+ /** @type {Set<number>} */
+ let chosen = new Set();
++/** Looks for the photo that is being taken. */
++let cameraTimer = 0;
+ 
+ /** @param {number} id */
+ function open(id) {
+@@ -69,6 +73,23 @@ function photo(entry) {
+   return button;
+ }
+ 
++function camera() {
++  const button = make(
++      'button', {className: 'photo camera'}, icon('camera'),
++      make('b', {}, 'Take a Photo'));
++  button.onclick = () => {
++    send('takePhoto');
++    // The photo is the first one when the user comes back.
++    clearInterval(cameraTimer);
++    cameraTimer = setInterval(() => {
++      if (path.at(-1)?.id === PHOTOS) {
++        open(PHOTOS);
++      }
++    }, 1500);
++  };
++  return button;
++}
++
+ /** @param {Entry} entry */
+ function row(entry) {
+   const kind = entry.kind === 'file' ? 'file' : entry.kind;
+@@ -99,10 +120,10 @@ function draw() {
+            photos           ? 'Choose a Photo' :
+                               'Choose a File');
+ 
+-  for (const [i, element] of [...list.children].entries()) {
+-    const entry = folder.entries[i];
+-    if (entry && options.multiple && entry.kind !== 'folder') {
+-      element.ariaPressed = String(chosen.has(entry.id));
++  for (const element of /** @type {NodeListOf<HTMLElement>} */ (
++           list.querySelectorAll('[data-id]'))) {
++    if (options.multiple) {
++      element.ariaPressed = String(chosen.has(Number(element.dataset.id)));
+     }
+   }
+   get('#noFiles', HTMLElement).hidden = folder.entries.length > 0;
+@@ -144,26 +165,46 @@ export function folderBack() {
+ /** @param {Options} newOptions */
+ export function startFiles(newOptions) {
+   options = newOptions;
++  clearInterval(cameraTimer);
+   path = [];
+   chosen = new Set();
+   list.replaceChildren();
+   open(options.photos ? PHOTOS : PLACES);
+ }
+ 
+-/** @param {Folder} folder */
++/** @param {Folder & {noCamera?: boolean}} folder */
+ export function showFolder(folder) {
++  if (folder.noCamera) {
++    clearInterval(cameraTimer);
++    for (const name of list.querySelectorAll('.camera b')) {
++      name.textContent = 'No Camera';
++    }
++    return;
++  }
+   if (folder.id !== wanted) {
+     return;
+   }
+-  path = folder.id > 0 ? [...path, folder] : [folder];
+   const photos = folder.id === PHOTOS;
++  const shown = path.at(-1);
++  if (photos && shown?.id === PHOTOS &&
++      shown.entries[0]?.id === folder.entries[0]?.id &&
++      shown.entries[0]?.size === folder.entries[0]?.size) {
++    return;  // no new photo yet, or not more of it
++  }
++  path = folder.id > 0 ? [...path, folder] : [folder];
+   list.className = photos ? 'photos' : '';
+   list.replaceChildren(...folder.entries.map(entry => {
+     const element = photos ? photo(entry) : row(entry);
+     element.onclick = () =>
+         entry.kind === 'folder' ? open(entry.id) : choose(entry);
++    if (entry.kind !== 'folder') {
++      element.dataset.id = String(entry.id);
++    }
+     return element;
+   }));
++  if (photos && options.camera) {
++    list.prepend(camera());
++  }
+   list.scrollTop = 0;
+   draw();
+ }
+diff --git a/chrome/browser/resources/phone/frame.js b/chrome/browser/resources/phone/frame.js
+index dee6625..47aef99 100644
+--- a/chrome/browser/resources/phone/frame.js
++++ b/chrome/browser/resources/phone/frame.js
+@@ -251,7 +251,16 @@ const sheet = get('dialog', HTMLDialogElement);
+ function openSheet(title, ...content) {
+   sheet.replaceChildren(make('h3', {id: 'sheetTitle'}, title), ...content);
+   sheet.showModal();
++  // The strip beside the notch is as dark as the page under the sheet.
++  const [r, g, b] =
++      getComputedStyle(document.documentElement).backgroundColor.match(/\d+/g);
++  document.head.append(make('meta', {
++    name: 'theme-color',
++    content: `rgb(${[r, g, b].map(part => Math.round(part * .4))})`,
++  }));
+ }
++sheet.addEventListener(
++    'close', () => document.querySelector('meta[name=theme-color]')?.remove());
+ 
+ sheet.onclick = event => {
+   if (event.target === sheet && event.offsetY < 0) {
+diff --git a/chrome/browser/resources/phone/lists.js b/chrome/browser/resources/phone/lists.js
+index 4279183..b1840db 100644
+--- a/chrome/browser/resources/phone/lists.js
++++ b/chrome/browser/resources/phone/lists.js
+@@ -195,6 +195,8 @@ export async function downloads() {
+ // Chromium's folders: the bar, which a phone does not have, and the others.
+ const ROOT = '0';
+ const BAR = '1';
++const NAMES = {2: 'Other Bookmarks', 3: 'Mobile Bookmarks'};
++const nameOf = node => NAMES[node.id] ?? (node.title || node.url);
+ 
+ async function editBookmark(id) {
+   const [old] = await chrome.bookmarks.get(id);
+@@ -242,7 +244,7 @@ async function folderChoices(id) {
+     for (const child of children ?? []) {
+       if (!child.url && child.id !== id) {
+         if (child.id !== BAR) {
+-          choices.push({value: child.id, title: child.title});
++          choices.push({value: child.id, title: nameOf(child)});
+         }
+         add(child);
+       }
+@@ -304,7 +306,7 @@ export async function bookmarks(url) {
+   ];
+   const entry = node => row({
+     ...(node.url ? {image: node.url} : {icon: 'folder'}),
+-    title: node.title || node.url,
++    title: nameOf(node),
+     about: node.url && (new URL(node.url).host || node.url),
+     single: true,
+     onclick: () => node.url ? open(node.url) : go(`/?id=${node.id}`),
+@@ -322,7 +324,7 @@ export async function bookmarks(url) {
+   const start = [...inside, ...others];
+   draw(start);
+   return {
+-    title: folder?.title ?? 'Bookmarks',
++    title: folder ? nameOf(folder) : 'Bookmarks',
+     up: isTop ? undefined : '/',
+     content: [
+       field(
+diff --git a/chrome/browser/resources/phone/pages.css b/chrome/browser/resources/phone/pages.css
+index 0c35053..0ce9f41 100644
+--- a/chrome/browser/resources/phone/pages.css
++++ b/chrome/browser/resources/phone/pages.css
+@@ -28,7 +28,7 @@ svg { width: 24px; height: 24px; flex: none; fill: none; stroke: currentColor;
+       stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+ 
+ header { padding-top: 24px; }
+-#back { width: 48px; height: 48px; margin: -16px 0 0 -8px; display: grid; place-items: center; }
++#back { width: 48px; height: 48px; margin: -16px 0 0 -6px; display: grid; place-items: center; }
+ #back svg { padding: 6px; width: 36px; height: 36px; border-radius: 18px; background: var(--pill); color: var(--accent); }
+ h1 { font-size: 28px; font-weight: 700; line-height: 1.2; letter-spacing: -.02em; margin-bottom: 12px; }
+ h2 { font-size: 15px; font-weight: 600; color: var(--sub); margin: 24px 18px 8px; }
+@@ -54,8 +54,8 @@ button.row:active, a.row:active { background: var(--down); }
+ .row.bad > svg:first-child { color: inherit; }
+ [role=switch]::after { content: ""; width: 48px; height: 28px; border-radius: 14px; flex: none; transition: background-position .15s;
+   background: radial-gradient(circle at 14px, #fff 11px, #fff0 11.5px) color-mix(in srgb, var(--on) 30%, var(--pill)); }
+-[role=switch][aria-checked=true]::after { background: radial-gradient(circle at 34px, #fff 11px, #fff0 11.5px) var(--accent); }
+-[role=radio]::after { content: ""; width: 24px; height: 24px; border-radius: 12px; flex: none; border: 2px solid var(--sub); }
++[role=switch][aria-checked=true]::after { background: radial-gradient(circle at 34px, #fff 11px, #fff0 11.5px) var(--switch, var(--accent)); }
++[role=radio]::after { content: ""; box-sizing: border-box; width: 24px; height: 24px; border-radius: 50%; flex: none; border: 2px solid var(--sub); }
+ [role=radio][aria-checked=true]::after { border: 7px solid var(--accent); background: var(--on-accent); }
+ /* A button of its own at the end of a row */
+ .more { width: 48px; height: 48px; margin: -12px -14px -12px -4px; display: grid; place-items: center; color: var(--sub); flex: none; }
+@@ -71,7 +71,7 @@ button.row:active, a.row:active { background: var(--down); }
+ .button { display: block; width: 100%; min-height: 48px; padding: 0 24px; border-radius: 24px; text-align: center; font-weight: 600; background: var(--pill); }
+ .button.main { background: var(--accent); color: var(--on-accent); }
+ .button:disabled { opacity: .45; }
+-main > .button, form > .button { margin-top: 24px; }
++main > .button, form > .button, .card + .button { margin-top: 24px; }
+ 
+ .field { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 18px; margin-bottom: 12px; border-radius: 24px; background: var(--pill); color: var(--sub); }
+ .field:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
+@@ -85,7 +85,8 @@ label.row:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
+ 
+ /* From the bottom: choices, what can be done with a row, questions */
+ dialog.sheet { position: fixed; inset: auto 0 0; width: 100%; max-width: none; max-height: 85%; border: 0; padding: 10px 12px 16px; overflow-y: auto; scrollbar-width: none;
+-  background: var(--bar); color: var(--on); border-radius: 24px 24px 0 0; animation: rise .22s var(--ease); --pill: var(--bar); }
++  background: linear-gradient(var(--bar) 0 0); /* not the color of the top, see openSheet() */
++  color: var(--on); border-radius: 24px 24px 0 0; animation: rise .22s var(--ease); --pill: var(--bar); }
+ .sheet::backdrop { background: #0009; }
+ .sheet::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line); margin: 0 auto 14px; }
+ @keyframes rise { from { transform: translateY(100%); } }
+diff --git a/chrome/browser/resources/phone/pages.html b/chrome/browser/resources/phone/pages.html
+index 70ad7f9..1ca25e0 100644
+--- a/chrome/browser/resources/phone/pages.html
++++ b/chrome/browser/resources/phone/pages.html
+@@ -2,7 +2,7 @@
+ <!-- Copyright 2026 The Helium Jolla Authors
+      Use of this source code is governed by a GPL-3.0 license that can be
+      found in the LICENSE file. -->
+-<html lang="en">
++<html lang="en" style="--page: $i18n{phonePageColor}">
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width">
+ <title>Settings</title>
+diff --git a/chrome/browser/resources/phone/pages.js b/chrome/browser/resources/phone/pages.js
+index 6172302..ad7066c 100644
+--- a/chrome/browser/resources/phone/pages.js
++++ b/chrome/browser/resources/phone/pages.js
+@@ -47,6 +47,9 @@ function paint(colors) {
+   for (const [name, color] of Object.entries(colors)) {
+     document.documentElement.style.setProperty(`--${name}`, color);
+   }
++  // Glass has a white accent. Its switches are green on the phone too.
++  document.documentElement.style.setProperty(
++      '--switch', /^#fff/i.test(colors.accent) ? '#34c759' : colors.accent);
+ }
+ 
+ history.scrollRestoration = 'manual';
+diff --git a/chrome/browser/resources/phone/phone.css b/chrome/browser/resources/phone/phone.css
+index 4208686..2495574 100644
+--- a/chrome/browser/resources/phone/phone.css
++++ b/chrome/browser/resources/phone/phone.css
+@@ -35,7 +35,7 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+ .kinds [aria-selected=true] { background: var(--accent); color: var(--on-accent); }
+ .kinds svg { width: 18px; height: 18px; }
+ #grid { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; margin-top: 8px; padding: 8px 14px 86px;
+-        display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-content: start; }
++        display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; align-content: start; }
+ .tab { position: relative; height: 236px; border-radius: 20px; background: var(--bar); overflow: hidden; touch-action: pan-y; }
+ .tab.on { box-shadow: 0 0 0 3px var(--accent); }
+ .tab .open { position: absolute; inset: 0; width: 100%; text-align: left; border-radius: 20px; }
+@@ -43,8 +43,8 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+               font-size: 13px; font-weight: 600; }
+ .tab .title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+ .tab .icon { width: 20px; height: 20px; border-radius: 6px; flex: none; }
+-/* The whole width of the website. What does not fit is cut off at the bottom. The radius is the card's less the margin. */
+-.tab .shot { position: absolute; inset: 44px 6px 6px; border-radius: 14px; background: var(--page) top / 100% auto no-repeat; }
++/* The whole width of the website. What does not fit is cut off at the bottom, and at the sides if the phone was turned. The radius is the card's less the margin. */
++.tab .shot { position: absolute; inset: 44px 6px 6px; border-radius: 14px; background: var(--page) left top / cover no-repeat; }
+ /* The cross is as far from the edge as the icon on the other side. */
+ .tab .close { position: absolute; right: 0; top: 0; width: 44px; height: 44px; padding-left: 10px; display: grid; place-items: center; }
+ .tab .close svg { width: 16px; height: 16px; }
+@@ -69,14 +69,17 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+ #files h1 { font-size: 24px; font-weight: 700; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+ #folderBack { width: 48px; height: 48px; margin-left: -14px; display: grid; place-items: center; flex: none; }
+ #fileList { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; padding: 4px 18px 86px; }
+-#fileList.photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; align-content: start; }
++#fileList.photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; align-content: start; }
+ .photo { position: relative; aspect-ratio: 1; border-radius: 12px; background: var(--bar); overflow: hidden;
+          display: grid; place-items: center; color: var(--sub); }
+ .photo img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+ .photo span { position: absolute; left: 8px; right: 8px; bottom: 6px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+-.photo[aria-pressed=true] { outline: 3px solid var(--accent); outline-offset: -3px; }
+-.photo[aria-pressed=true] img { opacity: .7; }
+-.file { width: 100%; min-height: 60px; display: flex; align-items: center; gap: 14px; padding: 8px 14px; text-align: left; background: var(--bar); }
++.photo.camera { display: flex; flex-direction: column; justify-content: center; gap: 8px; color: var(--on); background: var(--pill); font-size: 14px; }
++.photo.camera svg { width: 28px; height: 28px; color: var(--accent); }
++.photo.camera b { font-weight: 600; }
++.photo[aria-pressed=true] { background: var(--accent); }
++.photo[aria-pressed=true] img { inset: 3px; width: calc(100% - 6px); height: calc(100% - 6px); border-radius: 9px; }
++.file { position: relative; width: 100%; min-height: 60px; display: flex; align-items: center; gap: 14px; padding: 8px 14px; text-align: left; background: var(--bar); }
+ .file:first-child { border-radius: 16px 16px 0 0; }
+ .file:last-child { border-radius: 0 0 16px 16px; }
+ .file:only-child { border-radius: 16px; }
+@@ -87,15 +90,19 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+ .file b { font-weight: 500; }
+ .file small { color: var(--sub); font-size: 13px; }
+ /* What is chosen, of several */
+-[aria-pressed]:is(.photo, .file)::after { content: ""; width: 24px; height: 24px; border-radius: 12px; flex: none; border: 2px solid var(--sub); }
++[aria-pressed]:is(.photo, .file)::after { content: ""; box-sizing: border-box; width: 24px; height: 24px; border-radius: 50%; flex: none; border: 2px solid var(--sub); }
+ .photo[aria-pressed]::after { position: absolute; right: 8px; top: 8px; border-color: #fff; background: #0005; }
+-[aria-pressed=true]:is(.photo, .file)::after { border: 7px solid var(--accent); background: var(--on-accent); }
++[aria-pressed=true]:is(.photo, .file)::after { border-color: var(--accent); background: var(--accent); }
++[aria-pressed=true]:is(.photo, .file)::before { content: ""; position: absolute; z-index: 1; width: 5px; height: 10px; border: solid var(--on-accent);
++         border-width: 0 2px 2px 0; transform: rotate(45deg); }
++.photo[aria-pressed=true]::before { right: 17px; top: 13px; }
++.file[aria-pressed=true]::before { right: 23px; top: calc(50% - 7px); }
+ #addFiles { padding: 0 24px; }
+ 
+ /* Menu and shield */
+ #dim { position: absolute; inset: 0; background: #0009; animation: dim .2s; }
+ @keyframes dim { from { opacity: 0; } }
+-.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--bar); border-radius: 28px 28px 0 0;
++.sheet { position: absolute; left: 0; right: 0; bottom: 0; max-width: 480px; margin: 0 auto; background: var(--bar); border-radius: 28px 28px 0 0;
+          padding: 10px 12px 12px; max-height: calc(100% - var(--safe)); overflow-y: auto; scrollbar-width: none;
+          animation: rise .26s var(--ease); }
+ @keyframes rise { from { transform: translateY(100%); } }
+diff --git a/chrome/browser/resources/phone/phone.html b/chrome/browser/resources/phone/phone.html
+index 1403291..7975029 100644
+--- a/chrome/browser/resources/phone/phone.html
++++ b/chrome/browser/resources/phone/phone.html
+@@ -33,6 +33,7 @@
+   <symbol id="i-image" viewBox="0 0 24 24"><path d="M15 8h.01" /><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12" /><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5" /><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" /></symbol>
+   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2" /></symbol>
+   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /></symbol>
++  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M5 7h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2" /><path d="M9 13a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /></symbol>
+   <symbol id="i-video" viewBox="0 0 24 24"><path d="M15 10l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -1.447 .894l-4.553 -2.276v-4" /><path d="M3 8a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8" /></symbol>
+   <symbol id="i-audio" viewBox="0 0 24 24"><path d="M3 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /><path d="M13 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /><path d="M9 17v-13h10v13" /><path d="M9 8h10" /></symbol>
+   <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6l6 6" /></symbol>
+diff --git a/chrome/browser/resources/phone/settings.js b/chrome/browser/resources/phone/settings.js
+index 1724d9b..8071065 100644
+--- a/chrome/browser/resources/phone/settings.js
++++ b/chrome/browser/resources/phone/settings.js
+@@ -34,7 +34,7 @@ async function main() {
+               row({
+                 icon: 'world',
+                 title: 'Make This the Default Browser',
+-                about: 'Links from other apps open here then.',
++                about: 'Links from other apps will open here.',
+                 off: !browser.canBeDefault,
+                 onclick: () => chrome.send('setAsDefaultBrowser'),
+               }),
+@@ -42,7 +42,7 @@ async function main() {
+               'session.restore_on_startup', {
+                 icon: 'rotate',
+                 title: 'Keep Tabs',
+-                about: 'The tabs of the last time are there again.',
++                about: 'Opens the tabs you had last time.',
+               },
+               {on: 1, off: 5})),
+       heading('Privacy'),
+@@ -51,10 +51,14 @@ async function main() {
+           to('/privacy', 'shield-lock', 'Privacy and Security'),
+           to('/content', 'lock', 'Site Permissions'),
+           to('/clearBrowserData', 'trash', 'Clear Browsing Data')),
+-      heading('Filled In for You'),
++      heading('Autofill'),
+       card(
+-          to('chrome://password-manager/passwords', 'key', 'Passwords'),
+-          to('/addresses', 'home', 'Addresses'),
++          // Helium does not save any, unless a build allows it.
++          ...(pref('credentials_enable_service') ?
++                  [to('chrome://password-manager/passwords', 'key',
++                      'Passwords')] :
++                  []),
++          to('/contactInfo', 'home', 'Addresses'),
+           to('/payments', 'credit-card', 'Payment Cards')),
+       heading('Websites'),
+       card(
+@@ -73,8 +77,8 @@ listen('browser-default-state-changed', refresh);
+ 
+ async function search() {
+   const {defaults, actives, others} = await ask('getSearchEnginesList');
+-  const engines =
+-      [...defaults, ...actives, ...others].filter(e => e.canBeDefault);
++  const engines = [...defaults, ...actives, ...others].filter(
++      e => e.default || e.canBeDefault);
+   return page('Search Engine', [
+     choices({
+       options: engines.map(({id, name}) => ({value: id, title: name})),
+@@ -307,7 +311,7 @@ async function site(origin) {
+     getDefaults(),
+   ]);
+   const choice = ({type, icon, title, yes}, i) => {
+-    const {setting, source} = now.find(p => p.type === type);
++    const {setting, source} = now[i];
+     return picker({
+       icon,
+       title,
+@@ -413,7 +417,7 @@ const DATA = [
+     title: 'List of Downloads',
+     about: 'The files stay.',
+   },
+-  {key: 'form_data', icon: 'pencil', title: 'What You Typed in Forms'},
++  {key: 'form_data', icon: 'pencil', title: 'Form Entries'},
+   {key: 'site_settings', icon: 'lock', title: 'Site Permissions'},
+ ];
+ const PERIOD = 'browser.clear_data.time_period';
+@@ -427,6 +431,7 @@ const PERIODS = [
+ ];
+ 
+ async function clear() {
++  await ask('initializeClearBrowsingData');  // or the answer ends the browser
+   const full = key => `browser.clear_data.${key}`;
+   const wanted =
+       new Set(DATA.map(({key}) => full(key)).filter(key => pref(key)));
+@@ -451,7 +456,7 @@ async function clear() {
+   });
+   return page('Clear Browsing Data', [
+     card(picker({
+-      title: 'From',
++      title: 'Time Range',
+       options: PERIODS,
+       value: period,
+       change(value) {
+@@ -461,7 +466,7 @@ async function clear() {
+     })),
+     card(...DATA.map(choice)),
+     card(row({
+-      title: 'Clear by Itself',
++      title: 'Clear Automatically',
+       about: 'Each time the browser is closed',
+       go: true,
+       onclick: () => go('/clearOnExit'),
+@@ -472,7 +477,7 @@ async function clear() {
+ 
+ async function clearOnExit() {
+   return page(
+-      'Clear by Itself',
++      'Clear Automatically',
+       [
+         card(...DATA.filter(({key}) => key !== 'form_data')
+                  .map(
+@@ -504,7 +509,7 @@ async function addresses() {
+     about: metadata.summarySublabel?.replace(/^[, ]+/, ''),
+     single: true,
+     go: true,
+-    onclick: () => go(`/addresses/edit?id=${guid}`),
++    onclick: () => go(`/contactInfo/edit?id=${guid}`),
+   });
+   return page('Addresses', [
+     card(prefToggle('autofill.profile_enabled', {
+@@ -512,7 +517,7 @@ async function addresses() {
+       about: 'Names, phone numbers and emails too',
+     })),
+     ...(all.length > 0 ? [heading('Saved'), card(...all.map(saved))] : []),
+-    button('Add Address', () => go('/addresses/edit')),
++    button('Add Address', () => go('/contactInfo/edit')),
+   ]);
+ }
+ 
+@@ -566,7 +571,7 @@ async function address(guid) {
+                       })] :
+                   []),
+       ],
+-      '/addresses');
++      '/contactInfo');
+ }
+ 
+ async function payments() {
+@@ -613,7 +618,7 @@ async function payment(guid) {
+       value: old ? `${old.expirationMonth}/${old.expirationYear}` : '',
+       required: true,
+     },
+-    {name: 'nickname', title: 'Your Name for It', value: old?.nickname},
++    {name: 'nickname', title: 'Nickname', value: old?.nickname},
+   ];
+   const save = async ({until, cardNumber, name, nickname}) => {
+     const date = /^(0?[1-9]|1[0-2])\D+(\d{2}|\d{4})$/.exec(until);
+@@ -826,15 +831,15 @@ async function translateChoice(title, run) {
+       '/translate');
+ }
+ 
+-async function downloads() {
++function downloads() {
+   const path =
+-      await ask('getDownloadLocationText', pref('download.default_directory'));
++      pref('download.default_directory').replace(/^\/home\/[^/]+\//, '');
+   return page('Downloads', [
+     card(
+         row({
+           icon: 'folder',
+           title: 'Save In',
+-          about: path,
++          about: path.replace(/^\/home\/[^/]+\//, ''),
+           go: true,
+           onclick: () => chrome.send('selectDownloadLocation'),
+         }),
+@@ -901,17 +906,20 @@ const PAGES = {
+   '/searchEngines': search,
+   '/ads': ads,
+   '/privacy': privacy,
++  '/privacy/noise': privacy,
++  '/privacy/services': services,
+   '/security': privacy,
+   '/cookies': privacy,
+   '/content': permissions,
+   '/content/all': sites,
+   '/clearBrowserData': clear,
+   '/clearOnExit': clearOnExit,
+-  '/addresses': addresses,
++  '/contactInfo': addresses,
+   '/payments': payments,
+   '/appearance': appearance,
+   '/fonts': appearance,
+   '/languages': languages,
++  '/languages/details': languages,
+   '/languages/add': addLanguage,
+   '/translate': translate,
+   '/translate/to': () => translateChoice(
+@@ -931,7 +939,7 @@ export function settings(url) {
+   if (path === '/content/siteDetails' && URL.canParse(query('site'))) {
+     return site(query('site'));
+   }
+-  if (path === '/addresses/edit') {
++  if (path === '/contactInfo/edit') {
+     return address(query('id'));
+   }
+   if (path === '/payments/edit') {
+diff --git a/chrome/browser/resources/phone/start.html b/chrome/browser/resources/phone/start.html
+index 7a070ef..e158998 100644
+--- a/chrome/browser/resources/phone/start.html
++++ b/chrome/browser/resources/phone/start.html
+@@ -2,7 +2,7 @@
+ <!-- Copyright 2026 The Helium Jolla Authors
+      Use of this source code is governed by a GPL-3.0 license that can be
+      found in the LICENSE file. -->
+-<html lang="en">
++<html lang="en" style="--page: $i18n{phonePageColor}">
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width">
+ <title>New Tab</title>
+diff --git a/chrome/browser/ui/phone/phone_pages.cc b/chrome/browser/ui/phone/phone_pages.cc
+index 3678374..c4bfae3 100644
+--- a/chrome/browser/ui/phone/phone_pages.cc
++++ b/chrome/browser/ui/phone/phone_pages.cc
+@@ -98,7 +98,7 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+         arguments[0],
+         base::DictValue()
+             .Set("colors", GetColors())
+-            .Set("version", version_info::GetVersionNumber())
++            .Set("version", version_info::GetHeliumVersionNumber())
+             .Set("blocksAds", extensions::ExtensionRegistry::Get(profile())
+                                   ->enabled_extensions()
+                                   .Contains(helium::kUBlockOriginComponentId)));
+@@ -240,6 +240,9 @@ void UsePhonePages(content::WebUI* web_ui, content::WebUIDataSource* source) {
+   if (!phone_ui::IsEnabled()) {
+     return;
+   }
++  source->AddString(
++      "phonePageColor",
++      GetPhonePageCssColor(Profile::FromWebUI(web_ui)->IsOffTheRecord()));
+   source->AddResourcePath("", IDR_PHONE_PAGES_HTML);
+   source->SetDefaultResource(IDR_PHONE_PAGES_HTML);
+   source->AddResourcePath("phone/pages.css", IDR_PHONE_PAGES_CSS);
+diff --git a/chrome/browser/ui/phone/phone_theme.cc b/chrome/browser/ui/phone/phone_theme.cc
+index f798a6c..138598f 100644
+--- a/chrome/browser/ui/phone/phone_theme.cc
++++ b/chrome/browser/ui/phone/phone_theme.cc
+@@ -227,6 +227,10 @@ const PhoneColors& GetPhoneColors(bool is_private) {
+   return is_private ? kPrivate : PhoneSettingsProvider::GetInstance().colors();
+ }
+ 
++std::string GetPhonePageCssColor(bool is_private) {
++  return *GetPhoneCssColors(is_private).FindString("page");
++}
++
+ base::DictValue GetPhoneCssColors(bool is_private) {
+   const PhoneColors& colors = GetPhoneColors(is_private);
+   auto css = [](SkColor color) {
+diff --git a/chrome/browser/ui/phone/phone_theme.h b/chrome/browser/ui/phone/phone_theme.h
+index 60d492c..36cbab3 100644
+--- a/chrome/browser/ui/phone/phone_theme.h
++++ b/chrome/browser/ui/phone/phone_theme.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_UI_PHONE_PHONE_THEME_H_
+ #define CHROME_BROWSER_UI_PHONE_PHONE_THEME_H_
+ 
++#include <string>
++
+ #include "base/values.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ 
+@@ -32,6 +34,9 @@ const PhoneColors& GetPhoneColors(bool is_private);
+ // For the pages of the phone interface. The names are those in phone.css.
+ base::DictValue GetPhoneCssColors(bool is_private);
+ 
++// The page's color alone, for a page that has not been told the others yet.
++std::string GetPhonePageCssColor(bool is_private);
++
+ // Tells the home screen whether the top of the window is light, so that the
+ // clock and the battery beside the notch can be dark there.
+ void PublishTopIsLight(bool is_light);
+diff --git a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
+index 1f883fd..d70f0b8 100644
+--- a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
++++ b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
+@@ -40,6 +40,7 @@ DEFINE_USER_DATA(DownloadToolbarUIController);
+ #include "chrome/browser/ui/views/toolbar/download_button.h"
+ #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/autofill/content/browser/content_autofill_client.h"
+ #include "components/autofill/core/browser/suggestions/suggestion_hiding_reason.h"
+@@ -614,6 +615,14 @@ void DownloadToolbarUIController::ShowBubble(
+     return;
+   }
+ 
++  if (phone_ui::IsEnabled()) {
++    const content::WebContents* const contents =
++        browser_view_->GetActiveWebContents();
++    if (contents && contents->GetLastCommittedURL().host() ==
++                        chrome::kChromeUIDownloadsHost) {
++      return;  // It is listed there.
++    }
++  }
+   pending_bubble_ = true;
+   if (phone_ui::IsEnabled()) {
+     // There is no button for downloads, the bubble belongs to the address.
+diff --git a/chrome/browser/ui/views/phone/phone_files.cc b/chrome/browser/ui/views/phone/phone_files.cc
+index 162f54c..011d7bb 100644
+--- a/chrome/browser/ui/views/phone/phone_files.cc
++++ b/chrome/browser/ui/views/phone/phone_files.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <map>
+ #include <memory>
++#include <tuple>
+ #include <utility>
+ 
+ #include "base/containers/to_vector.h"
+@@ -22,6 +23,11 @@
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/phone/phone_sheet.h"
+ #include "chrome/common/chrome_paths.h"
++#include "components/dbus/thread_linux/dbus_thread_linux.h"
++#include "dbus/bus.h"
++#include "dbus/message.h"
++#include "dbus/object_path.h"
++#include "dbus/object_proxy.h"
+ #include "net/base/mime_util.h"
+ #include "ui/shell_dialogs/select_file_dialog.h"
+ #include "ui/shell_dialogs/select_file_dialog_factory.h"
+@@ -81,7 +87,8 @@ void SortNewestFirst(std::vector<PhoneFiles::File>& files) {
+     return a.is_folder
+                ? base::CompareCaseInsensitiveASCII(
+                      a.path.BaseName().value(), b.path.BaseName().value()) < 0
+-               : a.time > b.time;
++               // A second is as exact as it gets. A camera's names go up.
++               : std::tie(a.time, a.path) > std::tie(b.time, b.path);
+   });
+ }
+ 
+@@ -113,7 +120,9 @@ std::vector<PhoneFiles::File> ListSorted(const PhoneFiles::Options& options,
+ std::vector<PhoneFiles::File> ListPlaces() {
+   std::vector<PhoneFiles::File> places;
+   auto add = [&places](const base::FilePath& path) {
+-    if (base::DirectoryExists(path) && base::PathIsReadable(path)) {
++    // The home folder stands in for one that does not exist.
++    if (path != base::GetHomeDir() && base::DirectoryExists(path) &&
++        base::PathIsReadable(path)) {
+       places.push_back({path, /*is_folder=*/true});
+     }
+   };
+@@ -265,6 +274,34 @@ class PhoneFileDialogFactory : public ui::SelectFileDialogFactory {
+   }
+ };
+ 
++// Asks for a camera program, as the home screen does, and for the next one if
++// it is not there or does not start.
++void OpenCamera(base::OnceClosure failed, bool is_first = true) {
++  // The first one replaces the phone's own.
++  dbus::MethodCall call(is_first ? "local.Camera" : "com.jolla.camera.ui",
++                        is_first ? "Show" : "showViewfinder");
++  if (!is_first) {
++    dbus::MessageWriter(&call).AppendString("");
++  }
++  dbus_thread_linux::GetSharedSessionBus()
++      ->GetObjectProxy(is_first ? "local.Camera" : "com.jolla.camera",
++                       dbus::ObjectPath("/"))
++      ->CallMethod(&call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
++                   base::BindOnce(
++                       [](base::OnceClosure failed, bool is_first,
++                          dbus::Response* response) {
++                         if (response) {
++                           return;
++                         }
++                         if (is_first) {
++                           OpenCamera(std::move(failed), /*is_first=*/false);
++                         } else {
++                           std::move(failed).Run();
++                         }
++                       },
++                       std::move(failed), is_first));
++}
++
+ bool IsPicture(const std::string& path) {
+   return path.starts_with(kPicturePath);
+ }
+@@ -326,7 +363,14 @@ base::DictValue PhoneFiles::GetOptions() const {
+          const std::string kind = GetKind({base::FilePath("a." + extension)});
+          return kind == "image" || kind == "video";
+        }));
++  const bool camera =
++      photos &&
++      (options_.extensions.empty() ||
++       std::ranges::any_of(options_.extensions, [](const auto& extension) {
++         return extension == "jpg" || extension == "jpeg";
++       }));
+   return base::DictValue()
++      .Set("camera", camera)
+       .Set("multiple", options_.multiple)
+       .Set("folder", options_.folder)
+       .Set("photos", photos);
+@@ -335,6 +379,9 @@ base::DictValue PhoneFiles::GetOptions() const {
+ bool PhoneFiles::OnMessage(std::string_view name, const base::Value& argument) {
+   if (name == "openFolder" && argument.is_int()) {
+     Open(argument.GetInt());
++  } else if (name == "takePhoto") {
++    OpenCamera(
++        base::BindOnce(&PhoneFiles::OnNoCamera, weak_factory_.GetWeakPtr()));
+   } else if (name == "choose" && argument.is_list()) {
+     std::vector<base::FilePath> paths;
+     for (const base::Value& id : argument.GetList()) {
+@@ -378,6 +425,10 @@ void PhoneFiles::Open(int id) {
+                      std::move(title)));
+ }
+ 
++void PhoneFiles::OnNoCamera() {
++  show_.Run(base::DictValue().Set("noCamera", true));
++}
++
+ void PhoneFiles::OnListed(int id, std::string title, std::vector<File> files) {
+   static int last_id = 0;
+   base::ListValue entries;
+diff --git a/chrome/browser/ui/views/phone/phone_files.h b/chrome/browser/ui/views/phone/phone_files.h
+index ccc8f2c..2b7d7d1 100644
+--- a/chrome/browser/ui/views/phone/phone_files.h
++++ b/chrome/browser/ui/views/phone/phone_files.h
+@@ -61,6 +61,7 @@ class PhoneFiles {
+   // Null if it was not shown.
+   const File* Find(int id) const;
+   void Open(int id);
++  void OnNoCamera();
+   void OnListed(int id, std::string title, std::vector<File> files);
+ 
+   const Options options_;
+diff --git a/chrome/browser/ui/views/phone/phone_page_ui.cc b/chrome/browser/ui/views/phone/phone_page_ui.cc
+index 1243a0e..e8185bc 100644
+--- a/chrome/browser/ui/views/phone/phone_page_ui.cc
++++ b/chrome/browser/ui/views/phone/phone_page_ui.cc
+@@ -28,8 +28,9 @@ class PhonePageHandler : public content::WebUIMessageHandler {
+  public:
+   // content::WebUIMessageHandler:
+   void RegisterMessages() override {
+-    for (const char* name : {"ready", "hide", "kind", "select", "close",
+-                             "command", "blockAds", "openFolder", "choose"}) {
++    for (const char* name :
++         {"ready", "hide", "kind", "select", "close", "command", "blockAds",
++          "openFolder", "choose", "takePhoto"}) {
+       web_ui()->RegisterMessageCallback(
+           name, base::BindRepeating(&PhonePageHandler::OnMessage,
+                                     base::Unretained(this), std::string(name)));
+diff --git a/chrome/browser/ui/views/phone/phone_start_ui.cc b/chrome/browser/ui/views/phone/phone_start_ui.cc
+index 4c88c48..e75eee2 100644
+--- a/chrome/browser/ui/views/phone/phone_start_ui.cc
++++ b/chrome/browser/ui/views/phone/phone_start_ui.cc
+@@ -159,6 +159,8 @@ PhoneStartUI::PhoneStartUI(content::WebUI* web_ui) : WebUIController(web_ui) {
+   content::WebUIDataSource* const source =
+       content::WebUIDataSource::CreateAndAdd(profile, kHost);
+   source->SetDefaultResource(IDR_PHONE_START_HTML);
++  source->AddString("phonePageColor",
++                    GetPhonePageCssColor(profile->IsOffTheRecord()));
+   source->AddResourcePath("start.css", IDR_PHONE_START_CSS);
+   source->AddResourcePath("start.js", IDR_PHONE_START_JS);
+   source->OverrideContentSecurityPolicy(

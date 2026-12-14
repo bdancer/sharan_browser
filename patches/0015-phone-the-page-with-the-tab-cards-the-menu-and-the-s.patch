@@ -1,0 +1,590 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 16:48:07 +0200
+Subject: [PATCH] phone: the page with the tab cards, the menu and the shield
+
+chrome://phone is plain HTML, CSS and JavaScript with checked types. The
+browser's side follows; phone.js describes what the two say to each other.
+A closed tab is only hidden until Undo is gone.
+
+diff --git a/chrome/browser/resources/phone/phone.css b/chrome/browser/resources/phone/phone.css
+new file mode 100644
+index 0000000..4227536
+--- /dev/null
++++ b/chrome/browser/resources/phone/phone.css
+@@ -0,0 +1,95 @@
++/* Copyright 2026 The Helium Jolla Authors
++ * Use of this source code is governed by a GPL-3.0 license that can be
++ * found in the LICENSE file. */
++
++/* The browser sends the colors of the phone's theme, see draw() in phone.js.
++ * These are for a page without it. */
++:root {
++  --page: #16161E;
++  --bar: #1F202D;
++  --pill: #32374F;
++  --on: #D5DCFA;
++  --sub: #A7AED2;
++  --accent: #7AA2F7;
++  --on-accent: #16161E;
++  --line: color-mix(in srgb, var(--on) 18%, var(--bar));
++  --ease: cubic-bezier(.2, .8, .2, 1);
++  /* The first row below the notch that may be used. */
++  --safe: 16px;
++}
++
++* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
++[hidden] { display: none !important; }
++html, body { height: 100%; overflow: hidden; background: transparent; }
++body { color: var(--on); font: 500 16px/1.45 system-ui, sans-serif; user-select: none; }
++button, input { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
++button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
++svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
++      stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
++
++/* All tabs */
++#tabs { position: absolute; inset: 0; background: var(--page); display: flex; flex-direction: column; }
++#kinds { margin: var(--safe) auto 0; display: flex; background: var(--bar); border-radius: 24px; padding: 4px; }
++#kinds button { height: 40px; padding: 0 18px; border-radius: 20px; font-size: 14px; font-weight: 600;
++                color: var(--sub); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
++#kinds [aria-selected=true] { background: var(--accent); color: var(--on-accent); }
++#kinds svg { width: 18px; height: 18px; }
++#grid { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; margin-top: 8px; padding: 8px 14px 86px;
++        display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-content: start; }
++.tab { position: relative; height: 236px; border-radius: 20px; background: var(--bar); overflow: hidden; touch-action: pan-y; }
++.tab.on { box-shadow: 0 0 0 3px var(--accent); }
++.tab .open { position: absolute; inset: 0; width: 100%; text-align: left; border-radius: 20px; }
++.tab .title { position: absolute; left: 12px; right: 40px; top: 0; height: 44px; display: flex; align-items: center; gap: 8px;
++              font-size: 13px; font-weight: 600; }
++.tab .title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
++.tab .icon { width: 20px; height: 20px; border-radius: 6px; flex: none; }
++/* The whole width of the website. What does not fit is cut off at the bottom. The radius is the card's less the margin. */
++.tab .shot { position: absolute; inset: 44px 6px 6px; border-radius: 14px; background: var(--page) top / 100% auto no-repeat; }
++/* The cross is as far from the edge as the icon on the other side. */
++.tab .close { position: absolute; right: 0; top: 0; width: 44px; height: 44px; padding-left: 10px; display: grid; place-items: center; }
++.tab .close svg { width: 16px; height: 16px; }
++#empty { position: absolute; left: 30px; right: 30px; top: 40%; text-align: center; color: var(--sub); font-size: 15px; }
++#empty b { display: block; color: var(--on); font-size: 19px; }
++
++#foot { position: absolute; left: 14px; right: 14px; bottom: 14px; display: flex; justify-content: space-between; gap: 12px; pointer-events: none; }
++#foot > * { pointer-events: auto; height: 56px; border-radius: 28px; box-shadow: 0 6px 24px #0006; }
++#foot .round { width: 56px; background: var(--pill); display: grid; place-items: center; }
++#foot .round:disabled { opacity: .4; }
++#new { padding: 0 23px 0 20px; background: var(--accent); color: var(--on-accent); font-weight: 650;
++       display: flex; align-items: center; gap: 10px; }
++#search { flex: 1; min-width: 0; background: var(--pill); display: flex; align-items: center; padding: 0 6px 0 18px; }
++#search:focus-within { box-shadow: inset 0 0 0 2px var(--accent), 0 6px 24px #0006; }
++#search input { flex: 1; min-width: 0; outline: 0; user-select: text; }
++#search input::placeholder { color: var(--sub); }
++#search button { width: 44px; height: 44px; display: grid; place-items: center; }
++
++/* Menu and shield */
++#dim { position: absolute; inset: 0; background: #0009; animation: dim .2s; }
++@keyframes dim { from { opacity: 0; } }
++.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--bar); border-radius: 28px 28px 0 0;
++         padding: 10px 12px 12px; max-height: calc(100% - var(--safe)); overflow-y: auto; scrollbar-width: none;
++         animation: rise .26s var(--ease); }
++@keyframes rise { from { transform: translateY(100%); } }
++.sheet::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line); margin: 0 auto 12px; }
++.quick { display: flex; gap: 6px; margin-bottom: 10px; }
++.quick button { flex: 1; height: 60px; border-radius: 20px; background: var(--pill); display: flex; flex-direction: column;
++                align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; }
++.quick :disabled, .row:disabled { opacity: .4; }
++.quick [aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
++.row { width: 100%; height: 49px; display: flex; align-items: center; gap: 16px; padding: 0 14px; border-radius: 16px; text-align: left; }
++.row:active { background: var(--pill); }
++.row svg { color: var(--sub); }
++.row span { flex: 1; }
++.row[role=switch]::after { content: ""; width: 44px; height: 26px; border-radius: 13px; flex: none;
++  background: radial-gradient(circle at 13px, #fff 10px, #fff0 10.5px) var(--line); transition: background-position .15s; }
++.row[aria-checked=true]::after { background: radial-gradient(circle at 31px, #fff 10px, #fff0 10.5px) var(--accent); }
++.line { height: 1px; background: var(--line); margin: 5px 14px; }
++#shield header { padding: 4px 14px 12px; color: var(--sub); font-size: 15px; }
++#shield h1 { color: var(--on); font-size: 20px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
++
++#toast { position: absolute; left: 14px; right: 14px; bottom: 82px; height: 54px; border-radius: 27px; background: var(--pill);
++         display: flex; align-items: center; justify-content: space-between; padding: 0 5px 0 20px; font-size: 15px; font-weight: 600;
++         box-shadow: 0 6px 24px #0006; animation: rise .24s var(--ease); }
++#toast button { height: 44px; padding: 0 18px; border-radius: 22px; background: var(--accent); color: var(--on-accent); font-weight: 650; }
++
++@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+diff --git a/chrome/browser/resources/phone/phone.html b/chrome/browser/resources/phone/phone.html
+new file mode 100644
+index 0000000..4c1cc09
+--- /dev/null
++++ b/chrome/browser/resources/phone/phone.html
+@@ -0,0 +1,92 @@
++<!doctype html>
++<!-- Copyright 2026 The Helium Jolla Authors
++     Use of this source code is governed by a GPL-3.0 license that can be
++     found in the LICENSE file. -->
++<html lang="en">
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width">
++<title>Phone</title>
++<link rel="stylesheet" href="phone.css">
++<!-- Tabler Icons, MIT License, Copyright (c) 2020-2026 Paweł Kuna -->
++<svg hidden>
++  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5l0 14" /><path d="M5 12l14 0" /></symbol>
++  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6l-12 12" /><path d="M6 6l12 12" /></symbol>
++  <symbol id="i-dots-vertical" viewBox="0 0 24 24"><path d="M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M11 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M11 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /></symbol>
++  <symbol id="i-spy" viewBox="0 0 24 24"><path d="M3 11h18" /><path d="M5 11v-4a3 3 0 0 1 3 -3h8a3 3 0 0 1 3 3v4" /><path d="M4 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" /><path d="M14 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" /><path d="M10 17h4" /></symbol>
++  <symbol id="i-layout-grid" viewBox="0 0 24 24"><path d="M4 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4" /><path d="M14 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4" /><path d="M4 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4" /><path d="M14 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4" /></symbol>
++  <symbol id="i-search" viewBox="0 0 24 24"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" /><path d="M21 21l-6 -6" /></symbol>
++  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12l14 0" /><path d="M13 18l6 -6" /><path d="M13 6l6 6" /></symbol>
++  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 17.75l-6.172 3.245l1.179 -6.873l-5 -4.867l6.9 -1l3.086 -6.253l3.086 6.253l6.9 1l-5 4.867l1.179 6.873l-6.158 -3.245" /></symbol>
++  <symbol id="i-download" viewBox="0 0 24 24"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" /></symbol>
++  <symbol id="i-share-2" viewBox="0 0 24 24"><path d="M8 9h-1a2 2 0 0 0 -2 2v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-8a2 2 0 0 0 -2 -2h-1" /><path d="M12 14v-11" /><path d="M9 6l3 -3l3 3" /></symbol>
++  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" /><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" /></symbol>
++  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4" /></symbol>
++  <symbol id="i-history" viewBox="0 0 24 24"><path d="M12 8l0 4l2 2" /><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5" /></symbol>
++  <symbol id="i-file-search" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M12 21h-5a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v4.5" /><path d="M14 17.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0" /><path d="M18.5 19.5l2.5 2.5" /></symbol>
++  <symbol id="i-language" viewBox="0 0 24 24"><path d="M9 6.371c0 4.418 -2.239 6.629 -5 6.629" /><path d="M4 6.371h7" /><path d="M5 9c0 2.144 2.252 3.908 6 4" /><path d="M12 20l4 -9l4 9" /><path d="M19.1 18h-6.2" /><path d="M6.694 3l.793 .582" /></symbol>
++  <symbol id="i-device-desktop" viewBox="0 0 24 24"><path d="M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10" /><path d="M7 20h10" /><path d="M9 16v4" /><path d="M15 16v4" /></symbol>
++  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065" /><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /></symbol>
++  <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M11.46 20.846a12 12 0 0 1 -7.96 -14.846a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3a12 12 0 0 1 -.09 7.06" /><path d="M15 19l2 2l4 -4" /></symbol>
++  <symbol id="i-shield-off" viewBox="0 0 24 24"><path d="M17.67 17.667a12 12 0 0 1 -5.67 3.333a12 12 0 0 1 -8.5 -15c.794 .036 1.583 -.006 2.357 -.124m3.128 -.926a11.997 11.997 0 0 0 3.015 -1.95a12 12 0 0 0 8.5 3a12 12 0 0 1 -1.116 9.376" /><path d="M3 3l18 18" /></symbol>
++  <symbol id="i-lock" viewBox="0 0 24 24"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6" /><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0" /><path d="M8 11v-4a4 4 0 1 1 8 0v4" /></symbol>
++  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7l16 0" /><path d="M10 11l0 6" /><path d="M14 11l0 6" /><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12" /><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3" /></symbol>
++</svg>
++
++<main id="tabs" aria-label="Tabs" hidden>
++  <div id="kinds" role="tablist">
++    <button id="normal" role="tab" aria-selected="true"><svg aria-hidden="true"><use href="#i-layout-grid"/></svg><span></span></button>
++    <button id="private" role="tab" aria-selected="false"><svg aria-hidden="true"><use href="#i-spy"/></svg>Private</button>
++  </div>
++  <div id="grid"></div>
++  <div id="empty" hidden><b></b><span></span></div>
++  <div id="foot">
++    <button id="find" class="round" aria-label="Search Tabs"><svg aria-hidden="true"><use href="#i-search"/></svg></button>
++    <button id="new"><svg aria-hidden="true"><use href="#i-plus"/></svg><span></span></button>
++    <button id="closeAll" class="round" aria-label="Close All Tabs"><svg aria-hidden="true"><use href="#i-trash"/></svg></button>
++    <label id="search" hidden><input type="text" aria-label="Search Tabs" placeholder="Search Tabs" spellcheck="false" autocomplete="off"><button id="endSearch" aria-label="End Search"><svg aria-hidden="true"><use href="#i-x"/></svg></button></label>
++  </div>
++</main>
++
++<div id="dim" hidden></div>
++
++<div id="menu" class="sheet" role="dialog" aria-label="Menu" hidden>
++  <div class="quick">
++    <button data-command="forward"><svg aria-hidden="true"><use href="#i-arrow-right"/></svg>Forward</button>
++    <button data-command="bookmark" data-website aria-pressed="false"><svg aria-hidden="true"><use href="#i-star"/></svg>Bookmark</button>
++    <button data-command="save" data-website><svg aria-hidden="true"><use href="#i-download"/></svg>Save</button>
++    <button data-command="share" data-website><svg aria-hidden="true"><use href="#i-share-2"/></svg>Share</button>
++    <button data-command="reload" data-website><svg aria-hidden="true"><use href="#i-refresh"/></svg>Reload</button>
++  </div>
++  <button class="row" data-command="newTab"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>New Tab</span></button>
++  <button class="row" data-command="newPrivateTab"><svg aria-hidden="true"><use href="#i-spy"/></svg><span>New Private Tab</span></button>
++  <div class="line"></div>
++  <button class="row" data-command="bookmarks"><svg aria-hidden="true"><use href="#i-bookmark"/></svg><span>Bookmarks</span></button>
++  <button class="row" data-command="history"><svg aria-hidden="true"><use href="#i-history"/></svg><span>History</span></button>
++  <button class="row" data-command="downloads"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Downloads</span></button>
++  <div class="line"></div>
++  <button class="row" data-command="findInPage" data-website><svg aria-hidden="true"><use href="#i-file-search"/></svg><span>Find in Page</span></button>
++  <button class="row" data-command="translate" data-website><svg aria-hidden="true"><use href="#i-language"/></svg><span>Translate</span></button>
++  <button class="row" data-command="desktopSite" data-website role="switch" aria-checked="false"><svg aria-hidden="true"><use href="#i-device-desktop"/></svg><span>Desktop Site</span></button>
++  <button class="row" data-command="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>Settings</span></button>
++</div>
++
++<div id="shield" class="sheet" role="dialog" aria-label="Protection" hidden>
++  <header><h1></h1><span id="blocked"></span></header>
++  <button id="blockAds" class="row" role="switch" aria-checked="true"><svg aria-hidden="true"><use href="#i-shield-check"/></svg><span>Block Ads on This Site</span></button>
++  <button id="connection" class="row" data-command="connection"><svg aria-hidden="true"><use href="#i-lock"/></svg><span></span></button>
++  <button class="row" data-command="sitePermissions"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>Site Permissions</span></button>
++</div>
++
++<div id="toast" role="status" hidden><span></span><button id="undo">Undo</button></div>
++
++<template id="card">
++  <div class="tab">
++    <div class="shot"></div>
++    <div class="title"><img class="icon" alt=""><span></span></div>
++    <button class="open"></button>
++    <button class="close"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
++  </div>
++</template>
++
++<script type="module" src="phone.js"></script>
++</html>
+diff --git a/chrome/browser/resources/phone/phone.js b/chrome/browser/resources/phone/phone.js
+new file mode 100644
+index 0000000..c8460dc
+--- /dev/null
++++ b/chrome/browser/resources/phone/phone.js
+@@ -0,0 +1,376 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++// @ts-check
++
++/**
++ * The sheets and the tab cards of the phone interface (chrome://phone). The
++ * browser lays this page over the website and tells it what to show:
++ *
++ *   phone.show(view, state)   view: 'tabs', 'menu' or 'shield'
++ *   phone.update(state)       something changed while it is shown
++ *   phone.picture(id, url)    the picture of a tab
++ *
++ * The page answers with chrome.send(name, [argument]):
++ *
++ *   ready                     phone.show() may be called
++ *   hide                      take the page away
++ *   kind: isPrivate           the cards of these tabs are shown now
++ *   select: id                show this tab; hides the page as well
++ *   close: [id, ...]          close these tabs
++ *   command: name             see `data-command` in phone.html
++ *   blockAds: boolean         for the website that is shown
++ *
++ * A closed tab stays open in the browser until Undo is no longer offered. So
++ * Undo brings back everything in it, in private tabs too.
++ *
++ * @typedef {{id: number, title: string, host: string, icon: string,
++ *            isPrivate: boolean, active: boolean}} Tab
++ * @typedef {{tabs: Tab[], isPrivate: boolean, safeTop: number, host: string,
++ *            isWebsite: boolean, canGoForward: boolean, bookmarked: boolean,
++ *            desktopSite: boolean, secure: boolean, blocksAds: boolean,
++ *            blocked: string, colors: Object<string, string>,
++ *            privateColors: Object<string, string>}} State
++ */
++
++const UNDO_MS = 4000;
++const SWIPE = 80;
++
++/**
++ * @template {Element} T
++ * @param {string} selector
++ * @param {{new(): T}} type
++ * @return {T}
++ */
++function get(selector, type) {
++  const found = document.querySelector(selector);
++  if (!(found instanceof type)) {
++    throw new Error(selector);
++  }
++  return found;
++}
++
++const grid = get('#grid', HTMLElement);
++const search = get('#search', HTMLElement);
++const query = get('#search input', HTMLInputElement);
++const toast = get('#toast', HTMLElement);
++const cardTemplate = get('#card', HTMLTemplateElement);
++
++/** @type {State|undefined} */
++let state;
++let view = '';
++let showsPrivate = false;
++/** @type {number[]} Closed here, and Undo is offered. */
++let undoable = [];
++/** @type {Set<number>} Not drawn: those, and what the browser is closing. */
++let closing = new Set();
++let undoTimer = 0;
++/** @type {Map<number, string>} */
++const pictures = new Map();
++
++/**
++ * @param {string} name
++ * @param {unknown=} argument
++ */
++function send(name, argument) {
++  // @ts-ignore: only WebUI pages have it.
++  chrome.send(name, argument === undefined ? [] : [argument]);
++}
++
++/** @param {number} count */
++function tabsText(count) {
++  return count === 1 ? '1 Tab' : `${count} Tabs`;
++}
++
++/** @param {boolean} isPrivate */
++function openTabs(isPrivate) {
++  return (state?.tabs ?? [])
++      .filter(tab => tab.isPrivate === isPrivate && !closing.has(tab.id));
++}
++
++// Closing, with Undo.
++
++function finishClosing() {
++  clearTimeout(undoTimer);
++  toast.hidden = true;
++  if (undoable.length > 0) {
++    send('close', undoable);
++    undoable = [];
++  }
++}
++
++/** @param {Tab[]} tabs */
++function close(tabs) {
++  if (tabs.length === 0) {
++    return;
++  }
++  finishClosing();
++  undoable = tabs.map(tab => tab.id);
++  closing = new Set([...closing, ...undoable]);
++  get('#toast span', HTMLElement).textContent =
++      tabs.length === 1 ? 'Tab Closed' : `${tabs.length} Tabs Closed`;
++  get('#undo', HTMLElement).onclick = () => {
++    clearTimeout(undoTimer);
++    toast.hidden = true;
++    for (const id of undoable) {
++      closing.delete(id);
++    }
++    undoable = [];
++    drawTabs();
++  };
++  toast.hidden = false;
++  undoTimer = setTimeout(finishClosing, UNDO_MS);
++  drawTabs();
++}
++
++function hide() {
++  finishClosing();
++  send('hide');
++}
++
++// The tab cards.
++
++/** @param {Tab} tab */
++function card(tab) {
++  const element = /** @type {HTMLElement} */ (
++      /** @type {DocumentFragment} */ (cardTemplate.content.cloneNode(true))
++          .firstElementChild);
++  const open =
++      /** @type {HTMLButtonElement} */ (element.querySelector('.open'));
++  const shut =
++      /** @type {HTMLButtonElement} */ (element.querySelector('.close'));
++  const icon = /** @type {HTMLImageElement} */ (element.querySelector('.icon'));
++  const shot = /** @type {HTMLElement} */ (element.querySelector('.shot'));
++  const title = tab.title || (tab.isPrivate ? 'Private Tab' : 'New Tab');
++
++  element.dataset['id'] = String(tab.id);
++  element.classList.toggle('on', tab.active);
++  /** @type {HTMLElement} */ (element.querySelector('.title span'))
++      .textContent = title;
++  icon.hidden = !tab.icon;
++  icon.src = tab.icon;
++  const picture = pictures.get(tab.id);
++  if (picture) {
++    shot.style.backgroundImage = `url(${picture})`;
++  }
++  open.setAttribute('aria-label', title);
++  open.setAttribute('aria-current', String(tab.active));
++  shut.setAttribute('aria-label', `Close ${title}`);
++  shut.onclick = () => close([tab]);
++
++  let start = NaN;
++  let moved = 0;
++  element.onpointerdown = event => {
++    start = event.clientX;
++    moved = 0;
++  };
++  element.onpointermove = event => {
++    if (Number.isNaN(start)) {
++      return;
++    }
++    moved = event.clientX - start;
++    if (Math.abs(moved) > 8) {
++      element.setPointerCapture(event.pointerId);
++      element.style.transform = `translateX(${moved}px)`;
++      element.style.opacity = String(1 - Math.min(0.8, Math.abs(moved) / 220));
++    }
++  };
++  element.onpointerup = () => {
++    start = NaN;
++    if (Math.abs(moved) > SWIPE) {
++      close([tab]);
++    } else {
++      element.style.transform = element.style.opacity = '';
++    }
++  };
++  // The finger turned out to scroll the list.
++  element.onpointercancel = () => {
++    start = NaN;
++    moved = 0;
++    element.style.transform = element.style.opacity = '';
++  };
++  open.onclick = () => {
++    if (Math.abs(moved) <= 8) {
++      finishClosing();
++      send('select', tab.id);
++    }
++  };
++  return element;
++}
++
++function drawTabs() {
++  const tabs = openTabs(showsPrivate);
++  const words = search.hidden ? '' : query.value.trim().toLowerCase();
++  const found = tabs.filter(
++      tab => `${tab.title} ${tab.host}`.toLowerCase().includes(words));
++  grid.replaceChildren(...found.map(card));
++
++  get('#normal span', HTMLElement).textContent =
++      tabsText(openTabs(false).length);
++  get('#normal', HTMLElement).ariaSelected = String(!showsPrivate);
++  get('#private', HTMLElement).ariaSelected = String(showsPrivate);
++  get('#new span', HTMLElement).textContent =
++      showsPrivate ? 'New Private Tab' : 'New Tab';
++  get('#closeAll', HTMLButtonElement).disabled = tabs.length === 0;
++  get('#find', HTMLButtonElement).disabled = tabs.length === 0;
++
++  get('#empty', HTMLElement).hidden = found.length > 0;
++  get('#empty b', HTMLElement).textContent = words ? 'No Tabs Found' :
++      showsPrivate                                 ? 'No Private Tabs' :
++                                                     'No Open Tabs';
++  get('#empty span', HTMLElement).textContent = words ?
++      'Titles and addresses are searched.' :
++      showsPrivate ? 'What you open here is not saved.' :
++                     'Open one with the button below.';
++}
++
++/** @param {boolean} on */
++function setSearching(on) {
++  search.hidden = !on;
++  for (const id of ['#find', '#new', '#closeAll']) {
++    get(id, HTMLElement).hidden = on;
++  }
++  query.value = '';
++  if (on) {
++    query.focus();
++  }
++  drawTabs();
++}
++
++// Menu and shield.
++
++function drawSheets() {
++  if (!state) {
++    return;
++  }
++  for (const button of document.querySelectorAll('[data-website]')) {
++    /** @type {HTMLButtonElement} */ (button).disabled = !state.isWebsite;
++  }
++  get('[data-command=forward]', HTMLButtonElement).disabled =
++      !state.canGoForward;
++  get('[data-command=bookmark]', HTMLElement).ariaPressed =
++      String(state.bookmarked);
++  get('[data-command=desktopSite]', HTMLElement).ariaChecked =
++      String(state.desktopSite);
++
++  get('#shield h1', HTMLElement).textContent = state.host;
++  get('#blocked', HTMLElement).textContent = !state.blocksAds ?
++      'Ads and trackers are allowed here' :
++      state.blocked === '1' ? '1 ad or tracker blocked on this page' :
++      state.blocked ? `${state.blocked} ads and trackers blocked on this page` :
++                      'No ads or trackers blocked on this page';
++  get('#blockAds', HTMLElement).ariaChecked = String(state.blocksAds);
++  get('#connection span', HTMLElement).textContent =
++      state.secure ? 'Connection Is Secure' : 'Connection Is Not Secure';
++}
++
++function draw() {
++  const style = document.documentElement.style;
++  style.setProperty('--safe', `${state?.safeTop ?? 16}px`);
++  // The cards have the colors of their kind, the rest has those of the window.
++  const isPrivate = view === 'tabs' ? showsPrivate : state?.isPrivate;
++  const colors = isPrivate ? state?.privateColors : state?.colors;
++  for (const [name, color] of Object.entries(colors ?? {})) {
++    style.setProperty(`--${name}`, color);
++  }
++  for (const name of ['tabs', 'menu', 'shield']) {
++    get(`#${name}`, HTMLElement).hidden = name !== view;
++  }
++  get('#dim', HTMLElement).hidden = view !== 'menu' && view !== 'shield';
++  drawTabs();
++  drawSheets();
++}
++
++/** @param {boolean} isPrivate */
++function showKind(isPrivate) {
++  showsPrivate = isPrivate;
++  send('kind', isPrivate);
++  draw();
++}
++
++get('#normal', HTMLElement).onclick = () => showKind(false);
++get('#private', HTMLElement).onclick = () => showKind(true);
++get('#find', HTMLElement).onclick = () => setSearching(true);
++get('#endSearch', HTMLElement).onclick = () => setSearching(false);
++query.oninput = drawTabs;
++get('#closeAll', HTMLElement).onclick = () => close(openTabs(showsPrivate));
++get('#new', HTMLElement).onclick = () => {
++  finishClosing();
++  send('command', showsPrivate ? 'newPrivateTab' : 'newTab');
++};
++get('#dim', HTMLElement).onclick = hide;
++get('#blockAds', HTMLElement).onclick = () => {
++  if (state) {
++    send('blockAds', !state.blocksAds);
++  }
++};
++for (const button of document.querySelectorAll('[data-command]')) {
++  /** @type {HTMLElement} */ (button).onclick = () =>
++      send('command', /** @type {HTMLElement} */ (button).dataset['command']);
++}
++for (const sheet of document.querySelectorAll('.sheet')) {
++  let start = NaN;
++  sheet.addEventListener('touchstart', event => {
++    start = sheet.scrollTop > 0 ?
++        NaN :
++        /** @type {TouchEvent} */ (event).changedTouches[0]?.clientY ?? NaN;
++  }, {passive: true});
++  sheet.addEventListener('touchend', event => {
++    const end = /** @type {TouchEvent} */ (event).changedTouches[0]?.clientY;
++    if (end !== undefined && end - start > 60) {
++      hide();
++    }
++  });
++}
++document.addEventListener('keydown', event => {
++  if (event.key === 'Escape') {
++    if (view === 'tabs' && !search.hidden) {
++      setSearching(false);
++    } else {
++      hide();
++    }
++  }
++});
++
++// The browser calls these.
++Object.assign(window, {
++  phone: {
++    /**
++     * @param {string} newView
++     * @param {State} newState
++     */
++    show(newView, newState) {
++      view = newView;
++      state = newState;
++      closing = new Set(undoable);
++      showsPrivate = newState.isPrivate;
++      setSearching(false);
++      draw();
++      grid.querySelector('.on')?.scrollIntoView({block: 'nearest'});
++    },
++    /** @param {State} newState */
++    update(newState) {
++      state = newState;
++      // A website may have refused to close: its card comes back.
++      closing = new Set(undoable);
++      const ids = new Set(newState.tabs.map(tab => tab.id));
++      for (const id of [...pictures.keys()].filter(id => !ids.has(id))) {
++        pictures.delete(id);
++      }
++      draw();
++    },
++    /**
++     * @param {number} id
++     * @param {string} url
++     */
++    picture(id, url) {
++      pictures.set(id, url);
++      const shot = grid.querySelector(`[data-id="${id}"] .shot`);
++      if (shot instanceof HTMLElement) {
++        shot.style.backgroundImage = `url(${url})`;
++      }
++    },
++  },
++});
++send('ready');

@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 16:53:12 +0200
+Subject: [PATCH] phone: the tabs of the last time at the start
+
+The default in the phone interface, as on other phones. "Keep Tabs" in Settings turns it off.
+
+diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
+index 682915c..3f65b44 100644
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -538,6 +538,7 @@ source_set("util_impl") {
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui/startup:startup_tab",
+     "//chrome/common:constants",
++    "//chrome/common/phone:switch",
+     "//components/bookmarks/common",
+     "//components/content_settings/core/common",
+     "//components/metrics:metrics_pref_names",
+diff --git a/chrome/browser/prefs/session_startup_pref.cc b/chrome/browser/prefs/session_startup_pref.cc
+index ebf99a6..ded098b 100644
+--- a/chrome/browser/prefs/session_startup_pref.cc
++++ b/chrome/browser/prefs/session_startup_pref.cc
+@@ -8,11 +8,13 @@
+ 
+ #include <string>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/common/phone/phone_switch.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/pref_registry/pref_registry_syncable.h"
+ #include "components/prefs/pref_service.h"
+@@ -70,6 +72,12 @@ SessionStartupPref::Type SessionStartupPref::GetDefaultStartupType() {
+   return SessionStartupPref::LAST;
+ #else
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
++  // A phone closes its programs all the time: by a swipe, for memory, for an
++  // update. "Keep Tabs" in the settings turns this off.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          phone_ui::kPhoneUiSwitch)) {
++    return SessionStartupPref::LAST;
++  }
+   if (features::kSetDefaultToContinueSession.Get()) {
+     return SessionStartupPref::LAST;
+   }

@@ -1,0 +1,315 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 17:35:38 +0200
+Subject: [PATCH] wayland: the rhythm of the screen, as steady as it is
+
+
+diff --git a/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc b/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
+index 690de85..263210f 100644
+--- a/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
++++ b/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
+@@ -5,6 +5,7 @@
+ #include "components/viz/service/frame_sinks/root_compositor_frame_sink_impl.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <utility>
+ #include <variant>
+ #include <vector>
+@@ -406,25 +407,19 @@ void RootCompositorFrameSinkImpl::SetDisplayVSyncParameters(
+       UpdateFrameIntervalDeciderSettings();
+     }
+ 
+-    // If there is a meaningful |preferred_frame_interval_|, firstly
+-    // determine the delta of next tick time using the current timebase
+-    // and incoming timebase.
+     if (!preferred_frame_interval_.is_zero()) {
+-      auto time = base::TimeTicks();
+-      base::TimeDelta timebase_delta =
+-          (time.SnappedToNextTick(timebase, display_frame_interval_) -
+-           time.SnappedToNextTick(display_frame_timebase_,
+-                                  display_frame_interval_))
+-              .magnitude();
+-      timebase_delta %= display_frame_interval_;
+-      timebase_delta =
+-          std::min(timebase_delta, display_frame_interval_ - timebase_delta);
+-
+-      // If delta is more than |kMaxTimebaseDelta| of the display interval,
+-      // we update the timebase.
+-      constexpr float kMaxTimebaseDelta = 0.05;
+-      if (timebase_delta > display_frame_interval_ * kMaxTimebaseDelta)
+-        display_frame_timebase_ = timebase;
++      // The preferred interval was chosen when the display's one may have been
++      // a little different: a measured interval is never exactly the nominal
++      // one. Frames that begin by the stale interval drift away from the
++      // display, so count in refreshes instead.
++      const int64_t refreshes = std::max<int64_t>(
++          1, std::llround(preferred_frame_interval_ / display_frame_interval_));
++      const int64_t passed = std::llround((timebase - display_frame_timebase_) /
++                                          display_frame_interval_);
++      // Keep the phase if a frame lasts for more than one refresh.
++      display_frame_timebase_ =
++          timebase - passed % refreshes * display_frame_interval_;
++      preferred_frame_interval_ = refreshes * display_frame_interval_;
+     } else {
+       // |display_frame_timebase_| should be still updated as normal in
+       // preferred interval mode without a meaningful
+diff --git a/ui/ozone/platform/wayland/BUILD.gn b/ui/ozone/platform/wayland/BUILD.gn
+index 97f0779..ec09d63 100644
+--- a/ui/ozone/platform/wayland/BUILD.gn
++++ b/ui/ozone/platform/wayland/BUILD.gn
+@@ -38,6 +38,7 @@ source_set("wayland") {
+     "gpu/wayland_buffer_manager_gpu.h",
+     "gpu/wayland_canvas_surface.cc",
+     "gpu/wayland_canvas_surface.h",
++    "common/steady_ticks.h",
+     "gpu/wayland_gl_egl_utility.cc",
+     "gpu/wayland_gl_egl_utility.h",
+     "gpu/wayland_overlay_candidates.cc",
+diff --git a/ui/ozone/platform/wayland/common/steady_ticks.h b/ui/ozone/platform/wayland/common/steady_ticks.h
+new file mode 100644
+index 0000000..b477a0c
+--- /dev/null
++++ b/ui/ozone/platform/wayland/common/steady_ticks.h
+@@ -0,0 +1,62 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_WAYLAND_COMMON_STEADY_TICKS_H_
++#define UI_OZONE_PLATFORM_WAYLAND_COMMON_STEADY_TICKS_H_
++
++#include <algorithm>
++#include <cmath>
++
++#include "base/time/time.h"
++
++namespace wl {
++
++// When things happened that happen at a steady rate, but are told about by a
++// compositor that is now and then busy: a bit late, by a different time each
++// time, and never early. Some are left out.
++class SteadyTicks {
++ public:
++  // `seen` is when the next one was told about.
++  base::TimeTicks Next(base::TimeTicks seen) {
++    const base::TimeDelta since_last = seen - last_seen_;
++    last_seen_ = seen;
++    if (last_.is_null() || since_last > kBreak) {
++      return last_ = seen;
++    }
++    if (!period_.is_zero() && since_last > 1.7 * period_) {
++      // One was left out.
++    } else if (known_ < kEnough) {
++      sum_ += since_last;
++      period_ = sum_ / ++known_;
++    } else {
++      period_ += (since_last - period_) / (2 * kEnough);
++    }
++    if (known_ < kEnough) {
++      return last_ = seen;
++    }
++    // The earliest ones are right. The others follow slowly: the rhythm may
++    // have changed.
++    const base::TimeTicks expected =
++        last_ + std::max(1.0, std::round((seen - last_) / period_)) * period_;
++    last_ = seen < expected ? seen : expected + (seen - expected) / 16;
++    return last_;
++  }
++
++  // What comes next has nothing to do with what was before. The rate stays.
++  void Restart() { last_ = base::TimeTicks(); }
++
++ private:
++  static constexpr base::TimeDelta kBreak = base::Milliseconds(50);
++  static constexpr int kEnough = 16;
++
++  base::TimeTicks last_seen_;
++  base::TimeTicks last_;
++  base::TimeDelta period_;
++  base::TimeDelta sum_;
++  int known_ = 0;
++};
++
++}  // namespace wl
++
++#endif  // UI_OZONE_PLATFORM_WAYLAND_COMMON_STEADY_TICKS_H_
+diff --git a/ui/ozone/platform/wayland/gpu/gl_surface_wayland.cc b/ui/ozone/platform/wayland/gpu/gl_surface_wayland.cc
+index 049e556..b34aa26 100644
+--- a/ui/ozone/platform/wayland/gpu/gl_surface_wayland.cc
++++ b/ui/ozone/platform/wayland/gpu/gl_surface_wayland.cc
+@@ -6,10 +6,17 @@
+ 
+ #include <wayland-egl.h>
+ 
++#include <algorithm>
++#include <atomic>
++#include <complex>
+ #include <memory>
++#include <numbers>
+ #include <utility>
++#include <vector>
+ 
++#include "base/containers/span.h"
+ #include "base/functional/bind.h"
++#include "base/no_destructor.h"
+ #include "third_party/angle/include/EGL/egl.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/presentation_feedback.h"
+@@ -23,10 +30,108 @@ namespace ui {
+ 
+ namespace {
+ 
+-// Tells viz how long a frame of the screen lasts, as
+-// XrandrIntervalOnlyVSyncProvider does on X11. Read for every frame: the user
++// 0 (not known) leaves viz at its default of 60 Hz.
++base::TimeDelta GetInterval() {
++  const int32_t millihertz = WaylandOutput::GetRefreshRateMilliHertz();
++  return millihertz > 0 ? base::Seconds(1000) / millihertz : base::TimeDelta();
++}
++
++// The rhythm of the screen, learned from when the compositor says that it has
++// drawn. That comes up to several milliseconds late, and the rate that the
++// compositor names is not exact: one that is 0.5 % off would show a frame twice
++// or not at all every few seconds. Written in the thread which reads what the
++// compositor sends, read in the one which draws.
++std::atomic<base::TimeTicks> g_last_drawn;
++std::atomic<base::TimeDelta> g_interval;
++std::atomic<base::TimeTicks> g_asked;
++
++// How well ticks with this interval fit the times before `now`. The length is
++// the number of those that fit, the angle how far the next tick is.
++std::complex<double> Fit(base::TimeTicks now,
++                         base::TimeDelta interval,
++                         base::span<const base::TimeTicks> times) {
++  std::complex<double> sum;
++  for (const base::TimeTicks time : times) {
++    sum += std::polar(1.0, 2 * std::numbers::pi * ((time - now) / interval));
++  }
++  return sum;
++}
++
++void OnDrawn(void* data, wl_callback* callback, uint32_t time) {
++  wl_callback_destroy(callback);
++  g_asked = base::TimeTicks();
++  static base::TimeDelta nominal;
++  static base::TimeDelta interval;
++  // The last hundred, of five seconds at most.
++  static base::NoDestructor<std::vector<base::TimeTicks>> all;
++  std::vector<base::TimeTicks>& times = *all;
++  static int count = 0;
++  if (const base::TimeDelta now_nominal = GetInterval();
++      now_nominal != nominal) {
++    // The start, or the user has changed the rate.
++    nominal = interval = now_nominal;
++    times.clear();
++    count = 0;
++  }
++  if (nominal.is_zero()) {
++    return;
++  }
++  const base::TimeTicks now = base::TimeTicks::Now();
++  const size_t old = std::ranges::count_if(
++      times, [&](base::TimeTicks t) { return now - t > base::Seconds(5); });
++  times.erase(times.begin(),
++              times.begin() + std::max<size_t>(old, times.size() >= 100));
++  times.push_back(now);
++
++  // The interval that fits best, of those up to 1 % from the nominal one. A
++  // straight line through the times would need to know how many frames are
++  // between two of them, and one that comes late would bend it.
++  if (++count % 4 == 0 && times.size() >= 10) {
++    base::TimeDelta best;
++    double most = 0;
++    for (int i = -20; i <= 20; ++i) {
++      const base::TimeDelta candidate = nominal * (1 + i / 2000.0);
++      const double fit = std::abs(Fit(now, candidate, times));
++      if (fit > most) {
++        most = fit;
++        best = candidate;
++      }
++    }
++    interval += (best - interval) * (count > 50 ? 0.3 : 1);
++  }
++  const double angle =
++      std::arg(Fit(now, interval,
++                   base::span(times).last(std::min<size_t>(times.size(), 25))));
++  g_last_drawn = now + interval * (angle / (2 * std::numbers::pi));
++  // Small changes are noise, and viz computes a lot anew for each.
++  if ((g_interval.load() - interval).magnitude() > base::Microseconds(4)) {
++    g_interval = interval;
++  }
++}
++
++// Sailfish's compositor looks for new pictures about 3 ms before it says that
++// it has drawn, and a frame is handed over 6 to 12 ms after it has begun. One
++// that begins this long after "drawn" has room on both sides. (Measured on the
++// Jolla Phone at 90 Hz: 1 % of the frames miss, 15 % did with a begin 4 ms
++// earlier.)
++constexpr base::TimeDelta kPause = base::Milliseconds(2);
++
++// A hidden window gets no answer. The frames go on at the last known rhythm.
++void AskWhenDrawn(wl_surface* surface) {
++  const base::TimeTicks now = base::TimeTicks::Now();
++  const base::TimeTicks asked = g_asked;
++  if (!asked.is_null() && now - asked < base::Seconds(1)) {
++    return;
++  }
++  g_asked = now;
++  static constexpr wl_callback_listener kListener = {.done = &OnDrawn};
++  wl_callback_add_listener(wl_surface_frame(surface), &kListener, nullptr);
++}
++
++// Tells viz when the frames of the screen begin and how long they last, as
++// XrandrFrameCallbackVSyncProvider does on X11. Read for every frame: the user
+ // can change the rate while the window is open.
+-class IntervalOnlyVSyncProvider : public gfx::VSyncProvider {
++class FrameCallbackVSyncProvider : public gfx::VSyncProvider {
+  public:
+   void GetVSyncParameters(UpdateVSyncCallback callback) override {
+     base::TimeTicks timebase;
+@@ -37,11 +142,14 @@ class IntervalOnlyVSyncProvider : public gfx::VSyncProvider {
+   }
+   bool GetVSyncParametersIfAvailable(base::TimeTicks* timebase,
+                                      base::TimeDelta* interval) override {
+-    // 0 (not known) leaves viz at its default of 60 Hz.
+-    const int32_t millihertz = WaylandOutput::GetRefreshRateMilliHertz();
+-    *timebase = base::TimeTicks();
+-    *interval = millihertz > 0 ? base::Seconds(1000) / millihertz
+-                               : base::TimeDelta();
++    const base::TimeTicks last_drawn = g_last_drawn;
++    if (last_drawn.is_null()) {
++      *timebase = base::TimeTicks();
++      *interval = GetInterval();
++    } else {
++      *timebase = last_drawn + kPause;
++      *interval = g_interval;
++    }
+     return true;
+   }
+   bool SupportGetVSyncParametersIfAvailable() const override { return true; }
+@@ -77,7 +185,7 @@ GLSurfaceWayland::GLSurfaceWayland(gl::GLDisplayEGL* display,
+ 
+ std::unique_ptr<gfx::VSyncProvider>
+ GLSurfaceWayland::CreateVsyncProviderInternal() {
+-  return std::make_unique<IntervalOnlyVSyncProvider>();
++  return std::make_unique<FrameCallbackVSyncProvider>();
+ }
+ 
+ gl::EGLTimestampClient* GLSurfaceWayland::GetEGLTimestampClient() {
+@@ -138,6 +246,7 @@ gfx::SwapResult GLSurfaceWayland::SwapBuffers(PresentationCallback callback,
+     return scoped_swap_buffers.result();
+   }
+   window_->root_surface()->set_surface_buffer_scale(scale_factor_);
++  AskWhenDrawn(window_->root_surface()->surface());
+   return gl::NativeViewGLSurfaceEGL::SwapBuffers(std::move(callback),
+                                                  std::move(data));
+ }
+@@ -158,6 +267,7 @@ gfx::SwapResult GLSurfaceWayland::PostSubBuffer(int x,
+     return scoped_swap_buffers.result();
+   }
+   window_->root_surface()->set_surface_buffer_scale(scale_factor_);
++  AskWhenDrawn(window_->root_surface()->surface());
+   return gl::NativeViewGLSurfaceEGL::PostSubBuffer(
+       x, y, width, height, std::move(callback), std::move(data));
+ }

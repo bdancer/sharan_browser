@@ -1,0 +1,447 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 16:35:54 +0200
+Subject: [PATCH] phone: the bar moves away as the website scrolls
+
+The website has the full height and lies behind the bar. Its renderer
+gets the height of the bar as bottom controls and reports how much of
+them is shown; PhoneBarSlide moves the bar's layer by that and nothing
+else. The engine is unchanged. Not compiled or measured yet.
+
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn b/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
+index 7dbf9fb..753de18 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
++++ b/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
+@@ -37,6 +37,7 @@ if (!is_android) {
+       "//chrome/browser/ui/views:status_bubble",
+       "//chrome/browser/ui/views/frame:browser_view_header",
+       "//chrome/browser/ui/views/frame:contents_web_view",
++      "//chrome/browser/ui/views/phone:phone_bar_slide",
+       "//chrome/browser/ui/web_applications",
+       "//components/find_in_page",
+       "//components/headless/console_message_logger",
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+index 892e7be..561cc08 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -54,6 +54,7 @@
+ #include "chrome/browser/ui/unload_controller.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
++#include "chrome/browser/ui/views/phone/phone_bar_slide.h"
+ #include "chrome/browser/ui/views/status_bubble_views.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/web_applications/web_app_provider.h"
+@@ -446,6 +447,10 @@ int BrowserWebContentsDelegate::GetTopControlsHeight() {
+   return window_->GetTopControlsHeight();
+ }
+ 
++int BrowserWebContentsDelegate::GetBottomControlsHeight() {
++  return PhoneBarSlide::GetBottomControlsHeight(&*browser_, &*window_);
++}
++
+ bool BrowserWebContentsDelegate::DoBrowserControlsShrinkRendererSize(
+     content::WebContents* contents) {
+   return window_->DoBrowserControlsShrinkRendererSize(contents);
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+index e472bcf..51a3204 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+@@ -72,6 +72,7 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+   void SetTopControlsShownRatio(content::WebContents* web_contents,
+                                 float ratio) override;
+   int GetTopControlsHeight() override;
++  int GetBottomControlsHeight() override;
+   bool DoBrowserControlsShrinkRendererSize(
+       content::WebContents* contents) override;
+   int GetVirtualKeyboardHeight(content::WebContents* contents) override;
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index 4bb462d..8a568fb 100644
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -854,6 +854,7 @@ source_set("browser_view") {
+     "//chrome/browser/ui/omnibox",
+     "//chrome/browser/ui/page_action:icon_type",
+     "//chrome/browser/ui/performance_controls",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/sharing_hub",
+     "//chrome/browser/ui/side_panel",
+     "//chrome/browser/ui/side_panel:side_panel_views_dependent",
+@@ -905,6 +906,7 @@ source_set("browser_view") {
+     "//chrome/browser/ui/views/omnibox",
+     "//chrome/browser/ui/views/page_action",
+     "//chrome/browser/ui/views/permissions/chip",
++    "//chrome/browser/ui/views/phone:phone_bar_slide",
+     "//chrome/browser/ui/views/profiles:avatar_toolbar_button",
+     "//chrome/browser/ui/views/profiles:profile_menu_coordinator",
+     "//chrome/browser/ui/views/send_tab_to_self",
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index bf147b9..37ac175 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -121,6 +121,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_view.h"
+ #include "chrome/browser/ui/page_action/page_action_icon_type.h"
+ #include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/recently_audible_helper.h"
+ #include "chrome/browser/ui/sad_tab_helper.h"
+ #include "chrome/browser/ui/sharing_hub/sharing_hub_bubble_controller.h"
+@@ -213,6 +214,7 @@
+ #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+ #include "chrome/browser/ui/views/page_action/page_action_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_view.h"
++#include "chrome/browser/ui/views/phone/phone_bar_slide.h"
+ #include "chrome/browser/ui/views/profiles/avatar_toolbar_button.h"
+ #include "chrome/browser/ui/views/profiles/profile_menu_coordinator.h"
+ #include "chrome/browser/ui/views/sharing/sharing_dialog_view.h"
+@@ -5978,6 +5980,10 @@ void BrowserView::AddedToWidget() {
+   }
+ #endif
+ 
++  if (phone_ui::IsEnabled() && !phone_ui::IsBarAtTop() && GetIsNormalType()) {
++    top_controls_slide_controller_ = std::make_unique<PhoneBarSlide>(this);
++  }
++
+   LoadAccelerators();
+ 
+   // ImmersiveModeController may depend on the presence of a Widget, so it
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+index 2d05aa7..9f75266 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+@@ -64,8 +64,8 @@ BrowserViewPhoneLayoutImpl::CalculateProposedLayout(
+     if (phone_ui::IsBarAtTop()) {
+       params.SetTop(bar.bottom());
+     } else {
++      // The website lies behind the bar, see PhoneBarSlide.
+       bar.set_y(params.visual_client_area.bottom() - bar.height());
+-      params.Inset(gfx::Insets::TLBR(0, 0, bar.height(), 0));
+     }
+     bar_layout.bounds = bar;
+   }
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+new file mode 100644
+index 0000000..c0ade5c
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -0,0 +1,30 @@
++# Copyright 2026 The Helium Jolla Authors
++# Use of this source code is governed by a GPL-3.0 license that can be
++# found in the LICENSE file.
++
++source_set("phone_bar_slide") {
++  sources = [
++    "phone_bar_slide.cc",
++    "phone_bar_slide.h",
++  ]
++  public_deps = [
++    "//base",
++    "//chrome/browser/ui/tabs:tab_strip_model_observer",
++    "//chrome/browser/ui/views/frame:top_controls_slide_controller",
++    "//content/public/browser",
++  ]
++  deps = [
++    "//cc",
++    "//chrome/browser/ui:browser_window_header",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/phone:phone_ui",
++    "//chrome/browser/ui/tabs:tab_strip",
++    "//chrome/browser/ui/views/frame:browser_view_header",
++    "//chrome/browser/ui/views/frame:multi_contents_view",
++    "//chrome/browser/ui/views/frame:top_container_view",
++    "//ui/aura",
++    "//ui/compositor",
++    "//ui/gfx/geometry",
++    "//ui/views",
++  ]
++}
+diff --git a/chrome/browser/ui/views/phone/phone_bar_slide.cc b/chrome/browser/ui/views/phone/phone_bar_slide.cc
+new file mode 100644
+index 0000000..081ba80
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_bar_slide.cc
+@@ -0,0 +1,166 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_bar_slide.h"
++
++#include <cmath>
++#include <optional>
++
++#include "base/trace_event/trace_event.h"
++#include "cc/input/browser_controls_offset_tag_modifications.h"
++#include "cc/input/browser_controls_state.h"
++#include "chrome/browser/ui/browser_window.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
++#include "chrome/browser/ui/views/frame/top_container_view.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_tree_host.h"
++#include "ui/compositor/layer.h"
++#include "ui/gfx/geometry/transform.h"
++
++PhoneBarSlide::PhoneBarSlide(BrowserView* browser_view)
++    : browser_view_(browser_view) {
++  // The bar needs a layer above the website's. Views are stacked in the order
++  // of the children; the layers of websites follow it.
++  views::View* const bar = browser_view_->top_container();
++  bar->SetPaintToLayer();
++  browser_view_->ReorderChildView(
++      bar,
++      browser_view_->GetIndexOf(browser_view_->multi_contents_view()).value());
++
++  TabStripModel* const tabs = browser_view_->browser()->GetTabStripModel();
++  tabs->AddObserver(this);
++  Observe(tabs->GetActiveWebContents());
++}
++
++PhoneBarSlide::~PhoneBarSlide() = default;
++
++// static
++int PhoneBarSlide::GetBottomControlsHeight(BrowserWindowInterface* browser,
++                                           BrowserWindow* window) {
++  if (!phone_ui::IsEnabled() || phone_ui::IsBarAtTop() ||
++      browser->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL ||
++      !window || !window->GetNativeWindow() || window->IsFullscreen()) {
++    return 0;
++  }
++  const aura::WindowTreeHost* const host = window->GetNativeWindow()->GetHost();
++  return host ? std::lround(phone_ui::BarHeight() * host->device_scale_factor())
++              : 0;
++}
++
++bool PhoneBarSlide::IsEnabled() const {
++  return false;
++}
++
++float PhoneBarSlide::GetShownRatio() const {
++  return shown_ratio_;
++}
++
++void PhoneBarSlide::SetShownRatio(content::WebContents* contents, float ratio) {
++  if (contents != web_contents() || ratio == shown_ratio_) {
++    return;
++  }
++  MoveBar(ratio);
++  Settle();
++}
++
++void PhoneBarSlide::OnBrowserFullscreenStateWillChange(
++    bool new_fullscreen_state) {
++  Show();
++}
++
++bool PhoneBarSlide::DoBrowserControlsShrinkRendererSize(
++    const content::WebContents* contents) const {
++  return contents != web_contents() || shrunk_;
++}
++
++void PhoneBarSlide::SetTopControlsGestureScrollInProgress(bool in_progress) {
++  scrolling_ = in_progress;
++  Settle();
++}
++
++bool PhoneBarSlide::IsTopControlsGestureScrollInProgress() const {
++  return scrolling_;
++}
++
++bool PhoneBarSlide::IsTopControlsSlidingInProgress() const {
++  return false;
++}
++
++void PhoneBarSlide::OnTabStripModelChanged(
++    TabStripModel* tab_strip_model,
++    const TabStripModelChange& change,
++    const TabStripSelectionChange& selection) {
++  if (!selection.active_tab_changed()) {
++    return;
++  }
++  // Leave the old tab laid out as a tab in the background is.
++  Show();
++  scrolling_ = false;
++  Observe(selection.new_contents);
++  Show();
++}
++
++void PhoneBarSlide::DidFinishNavigation(content::NavigationHandle* handle) {
++  if (handle->IsInPrimaryMainFrame() && handle->HasCommitted() &&
++      !handle->IsSameDocument()) {
++    Show();
++  }
++}
++
++void PhoneBarSlide::PrimaryMainFrameRenderProcessGone(
++    base::TerminationStatus status) {
++  // Nobody is left to bring the bar back.
++  scrolling_ = false;
++  Show();
++}
++
++void PhoneBarSlide::Show() {
++  if (web_contents()) {
++    web_contents()->UpdateBrowserControlsState(cc::BrowserControlsState::kBoth,
++                                               cc::BrowserControlsState::kShown,
++                                               /*animate=*/false, std::nullopt);
++  }
++  MoveBar(1.f);
++  Settle();
++}
++
++void PhoneBarSlide::MoveBar(float ratio) {
++  TRACE_COUNTER1("ui", "PhoneBarSlide shown per mille",
++                 std::lround(ratio * 1000));
++  shown_ratio_ = ratio;
++  views::View* const bar = browser_view_->top_container();
++  if (!bar || !bar->layer()) {
++    return;
++  }
++  gfx::Transform transform;
++  transform.Translate(0, (1.f - ratio) * phone_ui::BarHeight());
++  bar->layer()->SetTransform(transform);
++}
++
++void PhoneBarSlide::Settle() {
++  if (scrolling_ || (shown_ratio_ != 0.f && shown_ratio_ != 1.f)) {
++    return;
++  }
++  const bool shrink = shown_ratio_ == 1.f;
++  if (shrink == shrunk_) {
++    return;
++  }
++  shrunk_ = shrink;
++  content::RenderWidgetHostView* const view =
++      web_contents() ? web_contents()->GetRenderWidgetHostView() : nullptr;
++  if (view) {
++    // The view stays as large as it is, but the size that the renderer gets
++    // depends on DoBrowserControlsShrinkRendererSize(). A new size needs a new
++    // surface, or the renderer's answer is waited for forever.
++    view->GetNativeView()->AllocateLocalSurfaceId();
++    view->SetSize(view->GetViewBounds().size());
++  }
++}
+diff --git a/chrome/browser/ui/views/phone/phone_bar_slide.h b/chrome/browser/ui/views/phone/phone_bar_slide.h
+new file mode 100644
+index 0000000..bc16599
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_bar_slide.h
+@@ -0,0 +1,76 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_SLIDE_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_SLIDE_H_
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "chrome/browser/ui/views/frame/top_controls_slide_controller.h"
++#include "content/public/browser/web_contents_observer.h"
++
++class BrowserView;
++class BrowserWindow;
++class BrowserWindowInterface;
++
++// Moves the bar at the bottom out of the window as the website scrolls down,
++// and back as it scrolls up.
++//
++// The website always has the full height and lies behind the bar. Its renderer
++// works out from the finger how much of the bar is shown, as it does on
++// Android, and tells it with each frame. Here only the layer of the bar is
++// moved: nothing is laid out or painted while the finger moves. When the bar
++// comes to rest, the website is laid out once for the new visible height.
++//
++// This is the "top controls" interface of ChromeOS, which carries the ratio
++// for bars at the bottom as well. IsEnabled() stays false, as it stands for
++// ChromeOS's way of moving the whole window contents.
++class PhoneBarSlide : public TopControlsSlideController,
++                      public TabStripModelObserver,
++                      public content::WebContentsObserver {
++ public:
++  explicit PhoneBarSlide(BrowserView* browser_view);
++  ~PhoneBarSlide() override;
++
++  // The height to tell the renderers, in pixels; 0 if the bar does not move.
++  static int GetBottomControlsHeight(BrowserWindowInterface* browser,
++                                     BrowserWindow* window);
++
++  // TopControlsSlideController:
++  bool IsEnabled() const override;
++  float GetShownRatio() const override;
++  void SetShownRatio(content::WebContents* contents, float ratio) override;
++  void OnBrowserFullscreenStateWillChange(bool new_fullscreen_state) override;
++  bool DoBrowserControlsShrinkRendererSize(
++      const content::WebContents* contents) const override;
++  void SetTopControlsGestureScrollInProgress(bool in_progress) override;
++  bool IsTopControlsGestureScrollInProgress() const override;
++  bool IsTopControlsSlidingInProgress() const override;
++
++  // TabStripModelObserver:
++  void OnTabStripModelChanged(
++      TabStripModel* tab_strip_model,
++      const TabStripModelChange& change,
++      const TabStripSelectionChange& selection) override;
++
++  // content::WebContentsObserver:
++  void DidFinishNavigation(content::NavigationHandle* handle) override;
++  void PrimaryMainFrameRenderProcessGone(
++      base::TerminationStatus status) override;
++
++ private:
++  // Brings the whole bar back at once.
++  void Show();
++  void MoveBar(float ratio);
++  // Lays the website out for the bar as it is now, if the bar is at rest.
++  void Settle();
++
++  const raw_ptr<BrowserView> browser_view_;
++  float shown_ratio_ = 1.f;
++  bool scrolling_ = false;
++  // Whether the website is laid out for the space above the bar.
++  bool shrunk_ = true;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_SLIDE_H_
+diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
+index 6f98b91..0665a41 100644
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -1173,6 +1173,19 @@ blink::VisualProperties RenderWidgetHostImpl::GetVisualProperties() {
+   // non-frame widget.
+   const bool is_topmost_widget = !view_->IsRenderWidgetHostViewChildFrame();
+ 
++  // With a bar below a website that is laid out above it, Android makes the view
++  // lower. Here the view keeps its size, so the bar is taken off what is sent.
++  int bar_height = 0;
++#if BUILDFLAG(IS_LINUX)
++  if (is_topmost_widget && owner_delegate_ &&
++      visual_properties.browser_controls_params
++          .browser_controls_shrink_blink_size) {
++    bar_height =
++        visual_properties.browser_controls_params.bottom_controls_height;
++    visual_properties.new_size_device_px.Enlarge(0, -bar_height);
++  }
++#endif
++
+   // This widget is for a subframe (e.g. an <iframe>), not the main frame of its
+   // frame tree (e.g. top-level tab, GuestView or SurfaceEmbed).
+   const bool is_subframe_widget =
+@@ -1257,6 +1270,10 @@ blink::VisualProperties RenderWidgetHostImpl::GetVisualProperties() {
+   } else {
+     viewport_device_px = view_->GetVisibleViewportSizeDevicePx();
+     viewport_dips = view_->GetVisibleViewportSize();
++    if (bar_height != 0) {
++      viewport_device_px.Enlarge(0, -bar_height);
++      viewport_dips = gfx::ScaleToCeiledSize(viewport_device_px, dip_scale);
++    }
+   }
+   visual_properties.visible_viewport_size_device_px = viewport_device_px;
+ 

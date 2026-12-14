@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 19:35:53 +0200
+Subject: [PATCH] phone: the bar is 64 high, and the lowest 15 units are the
+ shell's
+
+
+diff --git a/chrome/browser/ui/phone/phone_ui.cc b/chrome/browser/ui/phone/phone_ui.cc
+index a2af927..1e5ee49 100644
+--- a/chrome/browser/ui/phone/phone_ui.cc
++++ b/chrome/browser/ui/phone/phone_ui.cc
+@@ -42,17 +42,8 @@ int NotchBottom() {
+   return CoversScreen() ? kNotchHeight : 0;
+ }
+ 
+-int BarBottomPadding() {
+-  if (IsBarAtTop()) {
+-    return kBarPadding;
+-  }
+-  // Without the whole screen, the shell already keeps 8 of the 24 free.
+-  return CoversScreen() ? 24 : 16;
+-}
+-
+ int BarHeight() {
+-  return (IsBarAtTop() ? SafeTop() : kBarPadding) + kPillHeight +
+-         BarBottomPadding();
++  return (IsBarAtTop() ? SafeTop() : kBarPadding) + kPillHeight + kBarPadding;
+ }
+ 
+ }  // namespace phone_ui
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+index a3c3d30..79ab3fa 100644
+--- a/chrome/browser/ui/phone/phone_ui.h
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -25,6 +25,8 @@ inline constexpr int kBarPadding = 8;
+ inline constexpr int kBarSidePadding = 12;
+ // The widest dialog, for a screen of 413.
+ inline constexpr int kDialogWidth = 381;
++// A swipe that starts this near to the lower edge belongs to the shell (36 px).
++inline constexpr int kShellEdge = 15;
+ // Nothing of ours is nearer to the notch than this.
+ inline constexpr int kNotchGap = 16;
+ 
+@@ -41,9 +43,6 @@ inline int SafeTop() {
+   return NotchBottom() + kNotchGap;
+ }
+ 
+-// The space below the pill, with the one for the shell's swipe from the edge.
+-int BarBottomPadding();
+-
+ // The height of the whole bar, paddings included.
+ int BarHeight();
+ 
+diff --git a/chrome/browser/ui/views/phone/phone_bar_swipes.cc b/chrome/browser/ui/views/phone/phone_bar_swipes.cc
+index 5a52523..d864e0a 100644
+--- a/chrome/browser/ui/views/phone/phone_bar_swipes.cc
++++ b/chrome/browser/ui/views/phone/phone_bar_swipes.cc
+@@ -21,6 +21,7 @@
+ #include "ui/views/focus/focus_manager.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_utils.h"
++#include "ui/views/widget/widget.h"
+ 
+ namespace {
+ 
+@@ -53,6 +54,9 @@ void PhoneBarSwipes::SetBar(views::View* bar) {
+ void PhoneBarSwipes::OnGestureEvent(ui::GestureEvent* event) {
+   const ui::GestureEventDetails& details = event->details();
+   switch (event->type()) {
++    case ui::EventType::kGestureTapDown:
++      from_edge_ = IsAtShellEdge(*event);
++      return;
+     case ui::EventType::kGestureScrollBegin: {
+       const views::Textfield* const address =
+           views::AsViewClass<views::Textfield>(
+@@ -66,6 +70,10 @@ void PhoneBarSwipes::OnGestureEvent(ui::GestureEvent* event) {
+           std::abs(details.scroll_x_hint()) > std::abs(details.scroll_y_hint())
+               ? Swipe::kAlong
+               : Swipe::kAway;
++      if (swipe_ == Swipe::kAway && from_edge_) {
++        swipe_ = Swipe::kNone;
++        return;
++      }
+       break;
+     }
+     case ui::EventType::kGestureScrollUpdate:
+@@ -99,6 +107,13 @@ void PhoneBarSwipes::OnGestureEvent(ui::GestureEvent* event) {
+   event->SetHandled();
+ }
+ 
++bool PhoneBarSwipes::IsAtShellEdge(const ui::GestureEvent& event) const {
++  return !phone_ui::IsBarAtTop() &&
++         event.root_location().y() >=
++             bar_->GetWidget()->GetWindowBoundsInScreen().height() -
++                 phone_ui::kShellEdge;
++}
++
+ int PhoneBarSwipes::GetTabBeside() const {
+   const TabStripModel* const tabs = browser_->GetTabStripModel();
+   const int index = tabs->active_index() + (distance_ < 0 ? 1 : -1);
+diff --git a/chrome/browser/ui/views/phone/phone_bar_swipes.h b/chrome/browser/ui/views/phone/phone_bar_swipes.h
+index a65c079..109ddd9 100644
+--- a/chrome/browser/ui/views/phone/phone_bar_swipes.h
++++ b/chrome/browser/ui/views/phone/phone_bar_swipes.h
+@@ -35,6 +35,8 @@ class PhoneBarSwipes : public ui::EventHandler {
+  private:
+   enum class Swipe { kNone, kAlong, kAway, kDone };
+ 
++  bool IsAtShellEdge(const ui::GestureEvent& event) const;
++
+   // The tab that a swipe to this side brings, or -1.
+   int GetTabBeside() const;
+   // The website follows the finger.
+@@ -44,6 +46,8 @@ class PhoneBarSwipes : public ui::EventHandler {
+   const raw_ptr<BrowserWindowInterface> browser_;
+   raw_ptr<views::View> bar_ = nullptr;
+   Swipe swipe_ = Swipe::kNone;
++  // Whether the finger came down where the shell's own swipe starts.
++  bool from_edge_ = false;
+   // Since the start of the swipe, in its direction.
+   float distance_ = 0;
+   // The website that has been moved.

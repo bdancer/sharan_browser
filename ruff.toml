@@ -1,0 +1,2 @@
+# for every script here: uv run --no-project check.py
+line-length = 120

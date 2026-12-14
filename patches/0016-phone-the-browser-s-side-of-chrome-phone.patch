@@ -1,0 +1,890 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 16:52:02 +0200
+Subject: [PATCH] phone: the browser's side of chrome://phone
+
+PhoneSheet lays the page over the window and does what it asks for. The
+number in the bar opens the tab cards, the three dots the menu. Private
+tabs are in a window of their own and are listed with the others.
+
+diff --git a/chrome/browser/browser_resources.grd b/chrome/browser/browser_resources.grd
+index 74deaa0..b69c171 100644
+--- a/chrome/browser/browser_resources.grd
++++ b/chrome/browser/browser_resources.grd
+@@ -96,6 +96,9 @@
+       </if>
+ 
+       <include name="IDR_AD_NETWORK_HASHES" file="resources\ad_networks.dat" type="BINDATA" />
++      <include name="IDR_PHONE_HTML" file="resources\phone\phone.html" type="BINDATA" />
++      <include name="IDR_PHONE_CSS" file="resources\phone\phone.css" type="BINDATA" />
++      <include name="IDR_PHONE_JS" file="resources\phone\phone.js" type="BINDATA" />
+       <if expr="is_chromeos">
+         <include name="IDR_CHROME_APP_MANIFEST" file="resources\chrome_app\manifest.json" type="BINDATA" />
+         <include name="IDR_URL_MOJOM_LITE_JS" file="${root_gen_dir}\url\mojom\url.mojom-lite.js" use_base_dir="false" type="BINDATA" />
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index 37ac175..eda3d4d 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -30,6 +30,7 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/metrics/user_metrics.h"
++#include "base/nix/xdg_util.h"
+ #include "base/notreached.h"
+ #include "base/scoped_observation.h"
+ #include "base/strings/string_number_conversions.h"
+@@ -2387,6 +2388,11 @@ void BrowserView::Show() {
+ 
+   // If the window is already visible, just activate it.
+   if (browser_widget_->IsVisible()) {
++    if (phone_ui::IsEnabled()) {
++      // Private tabs are in a window of their own, and the phone shows one
++      // window at a time: this one has to come to the front.
++      base::nix::SetActivationToken("phone");
++    }
+     browser_widget_->Activate();
+     return;
+   }
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index c918388..d256dab 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -10,14 +10,13 @@ source_set("phone_bar") {
+   public_deps = [
+     "//base",
+     "//chrome/browser/ui/tabs:tab_strip_model_observer",
++    ":phone_sheet",
+     "//chrome/browser/ui/views/toolbar:toolbar_button",
+     "//ui/base/metadata",
+     "//ui/views",
+   ]
+   deps = [
+     "//cc/paint",
+-    "//chrome/app:command_ids",
+-    "//chrome/browser/ui:browser_commands",
+     "//chrome/browser/ui:view_ids",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/phone:phone_ui",
+@@ -28,6 +27,54 @@ source_set("phone_bar") {
+   ]
+ }
+ 
++source_set("phone_sheet") {
++  sources = [
++    "phone_page_ui.cc",
++    "phone_page_ui.h",
++    "phone_sheet.cc",
++    "phone_sheet.h",
++  ]
++  public_deps = [
++    "//base",
++    "//chrome/browser/ui/tabs:tab_strip_model_observer",
++    "//chrome/browser/ui/thumbnails",
++    "//content/public/browser",
++    "//ui/base/unowned_user_data",
++    "//ui/views",
++  ]
++  deps = [
++    "//chrome/app:command_ids",
++    "//chrome/browser:resources",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/ssl",
++    "//chrome/browser/ui:browser_commands",
++    "//chrome/browser/ui:browser_window_header",
++    "//chrome/browser/ui:bubble_anchor_util",
++    "//chrome/browser/ui:chrome_pages",
++    "//chrome/browser/ui/bookmarks",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/page_info",
++    "//chrome/browser/ui/phone:phone_theme",
++    "//chrome/browser/ui/phone:phone_ui",
++    "//chrome/browser/ui/tabs:tab_enums",
++    "//chrome/browser/ui/tabs:tab_strip",
++    "//chrome/browser/ui/views:theme_copying_widget",
++    "//chrome/browser/ui/views/frame:browser_view_header",
++    "//chrome/browser/ui/webui:webui_util",
++    "//components/embedder_support:user_agent",
++    "//components/favicon/content",
++    "//components/security_state/core",
++    "//components/tabs:public",
++    "//services/network/public/mojom",
++    "//skia",
++    "//third_party/blink/public/common",
++    "//ui/base",
++    "//ui/gfx",
++    "//ui/views/controls/webview",
++    "//url",
++  ]
++}
++
+ source_set("phone_bar_slide") {
+   sources = [
+     "phone_bar_slide.cc",
+diff --git a/chrome/browser/ui/views/phone/phone_bar.cc b/chrome/browser/ui/views/phone/phone_bar.cc
+index 328f933..f7515ea 100644
+--- a/chrome/browser/ui/views/phone/phone_bar.cc
++++ b/chrome/browser/ui/views/phone/phone_bar.cc
+@@ -12,8 +12,6 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "cc/paint/paint_flags.h"
+-#include "chrome/app/chrome_command_ids.h"
+-#include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -66,9 +64,10 @@ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+ PhoneTabsButton::PhoneTabsButton(BrowserWindowInterface* browser)
+     : ToolbarButton(base::BindRepeating(
+           [](BrowserWindowInterface* browser) {
+-            chrome::ExecuteCommand(browser, IDC_TAB_SEARCH);
++            PhoneSheet::From(browser)->Show("tabs");
+           },
+-          base::Unretained(browser))) {
++          base::Unretained(browser))),
++      sheet_(browser) {
+   browser->GetTabStripModel()->AddObserver(this);
+   SetCount(browser->GetTabStripModel()->count());
+ }
+diff --git a/chrome/browser/ui/views/phone/phone_bar.h b/chrome/browser/ui/views/phone/phone_bar.h
+index 3b7dc6a..4b951e6 100644
+--- a/chrome/browser/ui/views/phone/phone_bar.h
++++ b/chrome/browser/ui/views/phone/phone_bar.h
+@@ -7,6 +7,7 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "chrome/browser/ui/views/phone/phone_sheet.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/views/layout/proposed_layout.h"
+@@ -41,6 +42,8 @@ class PhoneTabsButton : public ToolbarButton, public TabStripModelObserver {
+   void SetCount(int count);
+ 
+   int count_ = 0;
++  // Lives as long as the bar does; the menu button uses it as well.
++  PhoneSheet sheet_;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_H_
+diff --git a/chrome/browser/ui/views/phone/phone_page_ui.cc b/chrome/browser/ui/views/phone/phone_page_ui.cc
+new file mode 100644
+index 0000000..0e7ab68
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_page_ui.cc
+@@ -0,0 +1,74 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_page_ui.h"
++
++#include <memory>
++#include <string>
++
++#include "base/functional/bind.h"
++#include "base/values.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/views/phone/phone_sheet.h"
++#include "chrome/browser/ui/webui/webui_embedding_context.h"
++#include "chrome/grit/browser_resources.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_ui.h"
++#include "content/public/browser/web_ui_data_source.h"
++#include "content/public/browser/web_ui_message_handler.h"
++#include "content/public/common/url_constants.h"
++#include "services/network/public/mojom/content_security_policy.mojom.h"
++
++namespace {
++
++class PhonePageHandler : public content::WebUIMessageHandler {
++ public:
++  // content::WebUIMessageHandler:
++  void RegisterMessages() override {
++    for (const char* name :
++         {"ready", "hide", "kind", "select", "close", "command", "blockAds"}) {
++      web_ui()->RegisterMessageCallback(
++          name, base::BindRepeating(&PhonePageHandler::OnMessage,
++                                    base::Unretained(this), std::string(name)));
++    }
++  }
++
++ private:
++  void OnMessage(const std::string& name, const base::ListValue& arguments) {
++    BrowserWindowInterface* const browser =
++        webui::GetBrowserWindowInterface(web_ui()->GetWebContents());
++    // Null if somebody typed chrome://phone into a tab of another window.
++    PhoneSheet* const sheet = browser ? PhoneSheet::From(browser) : nullptr;
++    if (sheet && sheet->IsPage(web_ui()->GetWebContents())) {
++      sheet->OnMessage(
++          name, arguments.empty() ? base::Value() : arguments[0].Clone());
++    }
++  }
++};
++
++}  // namespace
++
++PhonePageUIConfig::PhonePageUIConfig()
++    : DefaultWebUIConfig(content::kChromeUIScheme, "phone") {}
++
++bool PhonePageUIConfig::IsWebUIEnabled(
++    content::BrowserContext* browser_context) {
++  return phone_ui::IsEnabled();
++}
++
++PhonePageUI::PhonePageUI(content::WebUI* web_ui) : WebUIController(web_ui) {
++  content::WebUIDataSource* const source =
++      content::WebUIDataSource::CreateAndAdd(
++          web_ui->GetWebContents()->GetBrowserContext(), "phone");
++  source->SetDefaultResource(IDR_PHONE_HTML);
++  source->AddResourcePath("phone.css", IDR_PHONE_CSS);
++  source->AddResourcePath("phone.js", IDR_PHONE_JS);
++  // The icons and pictures of tabs.
++  source->OverrideContentSecurityPolicy(
++      network::mojom::CSPDirectiveName::ImgSrc, "img-src data:;");
++  web_ui->AddMessageHandler(std::make_unique<PhonePageHandler>());
++}
++
++PhonePageUI::~PhonePageUI() = default;
+diff --git a/chrome/browser/ui/views/phone/phone_page_ui.h b/chrome/browser/ui/views/phone/phone_page_ui.h
+new file mode 100644
+index 0000000..a008180
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_page_ui.h
+@@ -0,0 +1,28 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_PAGE_UI_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_PAGE_UI_H_
++
++#include "content/public/browser/web_ui_controller.h"
++#include "content/public/browser/webui_config.h"
++
++class PhonePageUI;
++
++class PhonePageUIConfig : public content::DefaultWebUIConfig<PhonePageUI> {
++ public:
++  PhonePageUIConfig();
++
++  // content::WebUIConfig:
++  bool IsWebUIEnabled(content::BrowserContext* browser_context) override;
++};
++
++// chrome://phone. What it says goes to the PhoneSheet of its window.
++class PhonePageUI : public content::WebUIController {
++ public:
++  explicit PhonePageUI(content::WebUI* web_ui);
++  ~PhonePageUI() override;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_PAGE_UI_H_
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.cc b/chrome/browser/ui/views/phone/phone_sheet.cc
+new file mode 100644
+index 0000000..ac503d4
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_sheet.cc
+@@ -0,0 +1,424 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_sheet.h"
++
++#include <map>
++#include <utility>
++
++#include "base/base64.h"
++#include "base/containers/fixed_flat_map.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/strings/strcat.h"
++#include "base/strings/stringprintf.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ssl/chrome_security_state_util.h"
++#include "chrome/browser/ui/bookmarks/bookmark_tab_helper.h"
++#include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_window.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/bubble_anchor_util.h"
++#include "chrome/browser/ui/chrome_pages.h"
++#include "chrome/browser/ui/page_info/page_info_dialog.h"
++#include "chrome/browser/ui/phone/phone_theme.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/theme_copying_widget.h"
++#include "chrome/browser/ui/webui/webui_embedding_context.h"
++#include "components/embedder_support/user_agent_utils.h"
++#include "components/favicon/content/content_favicon_driver.h"
++#include "components/security_state/core/security_state.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_ui.h"
++#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/base/webui/web_ui_util.h"
++#include "ui/gfx/image/image.h"
++#include "ui/views/controls/webview/webview.h"
++#include "url/gurl.h"
++
++DEFINE_USER_DATA(PhoneSheet);
++
++namespace {
++
++constexpr char kPageUrl[] = "chrome://phone/";
++
++// What the rows of the menu do, as far as Chromium has a command for it.
++constexpr auto kCommands = base::MakeFixedFlatMap<std::string_view, int>({
++    {"bookmark", IDC_BOOKMARK_THIS_TAB},
++    {"bookmarks", IDC_SHOW_BOOKMARK_MANAGER},
++    {"downloads", IDC_SHOW_DOWNLOADS},
++    {"findInPage", IDC_FIND},
++    {"forward", IDC_FORWARD},
++    {"history", IDC_SHOW_HISTORY},
++    {"reload", IDC_RELOAD},
++    {"save", IDC_SAVE_PAGE},
++    {"settings", IDC_OPTIONS},
++    // Until there is a way to the share menu of the phone.
++    {"share", IDC_COPY_URL},
++    {"translate", IDC_SHOW_TRANSLATE},
++});
++
++// What a desktop Chromium calls itself. The default here is that of a phone.
++constexpr char kDesktopPlatform[] = "X11; Linux x86_64";
++
++std::string GetIcon(content::WebContents* contents) {
++  auto* const driver = favicon::ContentFaviconDriver::FromWebContents(contents);
++  if (!driver || !driver->FaviconIsValid()) {
++    return std::string();
++  }
++  return webui::GetBitmapDataUrl(driver->GetFavicon().AsBitmap());
++}
++
++// The names are those of the variables in phone.css.
++base::DictValue GetColors(bool is_private) {
++  const PhoneColors& colors = GetPhoneColors(is_private);
++  auto css = [](SkColor color) {
++    return base::StringPrintf("#%06X", color & 0xFFFFFF);
++  };
++  return base::DictValue()
++      .Set("page", css(colors.page))
++      .Set("bar", css(colors.bar))
++      .Set("pill", css(colors.pill))
++      .Set("on", css(colors.text))
++      .Set("sub", css(colors.dimmed))
++      .Set("accent", css(colors.accent))
++      .Set("on-accent", css(colors.on_accent));
++}
++
++}  // namespace
++
++PhoneSheet::PhoneSheet(BrowserWindowInterface* browser)
++    : browser_(browser), user_data_(browser->GetUnownedUserDataHost(), *this) {}
++
++PhoneSheet::~PhoneSheet() {
++  // The view points to the page, which the widget owns.
++  web_view_ = nullptr;
++}
++
++// static
++PhoneSheet* PhoneSheet::From(BrowserWindowInterface* browser) {
++  return Get(browser->GetUnownedUserDataHost());
++}
++
++void PhoneSheet::Show(std::string_view view) {
++  view_ = view;
++  if (!widget_) {
++    views::Widget* const window =
++        BrowserView::GetBrowserViewForBrowser(browser_)->GetWidget();
++    auto web_view = std::make_unique<views::WebView>(browser_->GetProfile());
++    content::WebContents* const page = web_view->GetWebContents();
++    webui::SetBrowserWindowInterface(page, browser_);
++    page->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
++
++    widget_ = std::make_unique<ThemeCopyingWidget>(window);
++    views::Widget::InitParams params(
++        views::Widget::InitParams::CLIENT_OWNS_WIDGET,
++        views::Widget::InitParams::TYPE_CONTROL);
++    params.name = "PhoneSheet";
++    params.parent = window->GetNativeView();
++    params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
++    // As for the find bar: the window stays the active one, and its focus
++    // manager gives the keys to this widget.
++    params.activatable = views::Widget::InitParams::Activatable::kNo;
++    widget_->Init(std::move(params));
++    web_view_ = widget_->SetContentsView(std::move(web_view));
++    web_view_->LoadInitialURL(GURL(kPageUrl));
++    window_.Observe(window);
++  }
++
++  TabStripModelObserver::StopObservingAll(this);
++  pictures_.reset();
++  for (BrowserWindowInterface* browser : GetBrowsers()) {
++    browser->GetTabStripModel()->AddObserver(this);
++  }
++  // Not GetSize(): that is the size without the maximizing, which Sailfish's
++  // compositor does to every window.
++  widget_->SetBounds(
++      gfx::Rect(window_.GetSource()->GetWindowBoundsInScreen().size()));
++  widget_->Show();
++  web_view_->RequestFocus();
++  ShowInPage();
++}
++
++bool PhoneSheet::IsPage(const content::WebContents* contents) const {
++  return web_view_ && web_view_->web_contents() == contents;
++}
++
++void PhoneSheet::OnMessage(std::string_view name, const base::Value& argument) {
++  if (name == "ready") {
++    ready_ = true;
++    ShowInPage();
++  } else if (name == "hide") {
++    Hide();
++  } else if (name == "select" && argument.is_int()) {
++    Select(argument.GetInt());
++  } else if (name == "close" && argument.is_list()) {
++    Close(argument.GetList());
++  } else if (name == "command" && argument.is_string()) {
++    Run(argument.GetString());
++  }
++}
++
++void PhoneSheet::OnTabStripModelChanged(
++    TabStripModel* tab_strip_model,
++    const TabStripModelChange& change,
++    const TabStripSelectionChange& selection) {
++  if (change.type() == TabStripModelChange::kRemoved && pictures_) {
++    for (const auto& removed : change.GetRemove()->contents) {
++      pictures_->RemoveTab(removed.contents);
++    }
++  }
++  UpdatePage();
++}
++
++void PhoneSheet::OnTabChangedAt(tabs::TabInterface* tab,
++                                TabChangeType change_type) {
++  UpdatePage();
++}
++
++void PhoneSheet::OnWidgetBoundsChanged(views::Widget* widget,
++                                       const gfx::Rect& new_bounds) {
++  // The keyboard makes the window lower: the search field stays above it.
++  widget_->SetBounds(gfx::Rect(new_bounds.size()));
++}
++
++void PhoneSheet::OnWidgetThemeChanged(views::Widget* widget) {
++  UpdatePage();
++}
++
++void PhoneSheet::OnWidgetDestroying(views::Widget* widget) {
++  TabStripModelObserver::StopObservingAll(this);
++  window_.Reset();
++  pictures_.reset();
++  web_view_ = nullptr;
++  widget_.reset();
++  ready_ = false;
++}
++
++void PhoneSheet::Hide() {
++  TabStripModelObserver::StopObservingAll(this);
++  pictures_.reset();
++  view_.clear();
++  if (widget_) {
++    widget_->Hide();
++  }
++  if (content::WebContents* const website =
++          browser_->GetTabStripModel()->GetActiveWebContents()) {
++    website->Focus();
++  }
++}
++
++void PhoneSheet::ShowInPage() {
++  if (!ready_ || view_.empty()) {
++    return;
++  }
++  web_view_->web_contents()->GetWebUI()->CallJavascriptFunctionUnsafe(
++      "phone.show", base::Value(view_), GetState());
++  if (view_ != "tabs") {
++    return;
++  }
++  pictures_ = std::make_unique<ThumbnailTracker>(
++      base::BindRepeating(&PhoneSheet::OnPicture, base::Unretained(this)));
++  for (BrowserWindowInterface* browser : GetBrowsers()) {
++    for (tabs::TabInterface* tab : *browser->GetTabStripModel()) {
++      pictures_->AddTab(tab->GetContents());
++    }
++  }
++}
++
++void PhoneSheet::UpdatePage() {
++  if (ready_ && !view_.empty()) {
++    web_view_->web_contents()->GetWebUI()->CallJavascriptFunctionUnsafe(
++        "phone.update", GetState());
++  }
++}
++
++base::DictValue PhoneSheet::GetState() const {
++  base::ListValue all_tabs;
++  for (BrowserWindowInterface* browser : GetBrowsers()) {
++    const bool is_private = browser->GetProfile()->IsOffTheRecord();
++    for (tabs::TabInterface* tab : *browser->GetTabStripModel()) {
++      content::WebContents* const contents = tab->GetContents();
++      const GURL& url = contents->GetLastCommittedURL();
++      all_tabs.Append(
++          base::DictValue()
++              .Set("id", tab->GetHandle().raw_value())
++              .Set("title", contents->GetTitle())
++              .Set("host", url.SchemeIsHTTPOrHTTPS() ? url.GetHost() : "")
++              .Set("icon", GetIcon(contents))
++              .Set("isPrivate", is_private)
++              .Set("active", browser == browser_ && tab->IsActivated()));
++    }
++  }
++
++  auto state =
++      base::DictValue()
++          .Set("tabs", std::move(all_tabs))
++          .Set("isPrivate", browser_->GetProfile()->IsOffTheRecord())
++          .Set("safeTop", phone_ui::SafeTop())
++          .Set("colors", GetColors(browser_->GetProfile()->IsOffTheRecord()));
++
++  content::WebContents* const website =
++      browser_->GetTabStripModel()->GetActiveWebContents();
++  const GURL url = website ? website->GetLastCommittedURL() : GURL();
++  content::NavigationEntry* const entry =
++      website ? website->GetController().GetLastCommittedEntry() : nullptr;
++  BookmarkTabHelper* const bookmark =
++      website ? BookmarkTabHelper::FromWebContents(website) : nullptr;
++  state.Set("host", url.GetHost());
++  state.Set("isWebsite", url.SchemeIsHTTPOrHTTPS());
++  state.Set("canGoForward", website && website->GetController().CanGoForward());
++  state.Set("bookmarked", bookmark && bookmark->is_starred());
++  state.Set("desktopSite", entry && entry->GetIsOverridingUserAgent());
++  state.Set("secure", website && chrome_security_state::GetSecurityLevel(
++                                     website) == security_state::SECURE);
++  state.Set("blocksAds", true);
++  state.Set("blocked", "");
++  return state;
++}
++
++std::vector<BrowserWindowInterface*> PhoneSheet::GetBrowsers() const {
++  std::vector<BrowserWindowInterface*> browsers;
++  for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
++    if (browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&
++        browser->GetProfile()->IsSameOrParent(browser_->GetProfile())) {
++      browsers.push_back(browser);
++    }
++  }
++  return browsers;
++}
++
++BrowserWindowInterface* PhoneSheet::FindBrowser(bool is_private) const {
++  if (browser_->GetProfile()->IsOffTheRecord() == is_private) {
++    return browser_;
++  }
++  for (BrowserWindowInterface* browser : GetBrowsers()) {
++    if (browser->GetProfile()->IsOffTheRecord() == is_private) {
++      return browser;
++    }
++  }
++  return nullptr;
++}
++
++tabs::TabInterface* PhoneSheet::FindTab(int id) const {
++  for (BrowserWindowInterface* browser : GetBrowsers()) {
++    for (tabs::TabInterface* tab : *browser->GetTabStripModel()) {
++      if (tab->GetHandle().raw_value() == id) {
++        return tab;
++      }
++    }
++  }
++  return nullptr;
++}
++
++void PhoneSheet::Select(int id) {
++  tabs::TabInterface* const tab = FindTab(id);
++  Hide();
++  if (!tab) {
++    return;
++  }
++  BrowserWindowInterface* const browser = tab->GetBrowserWindowInterface();
++  TabStripModel* const strip = browser->GetTabStripModel();
++  strip->ActivateTabAt(strip->GetIndexOfTab(tab));
++  if (browser != browser_) {
++    // Private tabs are in a window of their own.
++    browser->GetWindow()->Show();
++    browser->GetWindow()->Activate();
++  }
++}
++
++void PhoneSheet::Close(const base::ListValue& ids) {
++  std::map<BrowserWindowInterface*, std::vector<tabs::TabInterface*>> closing;
++  for (const base::Value& id : ids) {
++    if (tabs::TabInterface* const tab =
++            id.is_int() ? FindTab(id.GetInt()) : nullptr) {
++      closing[tab->GetBrowserWindowInterface()].push_back(tab);
++    }
++  }
++  for (const auto& [browser, closing_tabs] : closing) {
++    // A window closes with its last tab. The one that is seen has to stay.
++    if (browser == browser_ && static_cast<int>(closing_tabs.size()) ==
++                                   browser->GetTabStripModel()->count()) {
++      chrome::NewTab(browser, NewTabTypes::kNoUserAction);
++    }
++    for (tabs::TabInterface* tab : closing_tabs) {
++      tab->Close();
++    }
++  }
++}
++
++void PhoneSheet::Run(std::string_view command) {
++  content::WebContents* const website =
++      browser_->GetTabStripModel()->GetActiveWebContents();
++  Hide();
++  if (command == "newTab" || command == "newPrivateTab") {
++    OpenTab(command == "newPrivateTab");
++  } else if (command == "desktopSite") {
++    ToggleDesktopSite();
++  } else if (command == "sitePermissions" && website) {
++    chrome::ShowSiteSettings(browser_, website->GetLastCommittedURL());
++  } else if (command == "connection" && website) {
++    ShowPageInfoDialog(website, base::DoNothing(),
++                       bubble_anchor_util::Anchor::kLocationBar);
++  } else if (const auto it = kCommands.find(command); it != kCommands.end()) {
++    chrome::ExecuteCommand(browser_, it->second);
++  }
++}
++
++void PhoneSheet::OpenTab(bool is_private) {
++  BrowserWindowInterface* const browser = FindBrowser(is_private);
++  if (!browser) {
++    chrome::ExecuteCommand(
++        browser_, is_private ? IDC_NEW_INCOGNITO_WINDOW : IDC_NEW_WINDOW);
++    return;
++  }
++  chrome::NewTab(browser, NewTabTypes::kNewTabButton);
++  if (browser != browser_) {
++    browser->GetWindow()->Show();
++    browser->GetWindow()->Activate();
++  }
++}
++
++void PhoneSheet::ToggleDesktopSite() {
++  content::WebContents* const website =
++      browser_->GetTabStripModel()->GetActiveWebContents();
++  content::NavigationEntry* const entry =
++      website ? website->GetController().GetLastCommittedEntry() : nullptr;
++  if (!entry) {
++    return;
++  }
++  const bool desktop = !entry->GetIsOverridingUserAgent();
++  if (desktop) {
++    blink::UserAgentOverride name;
++    name.ua_string_override = embedder_support::BuildUserAgentFromOSAndProduct(
++        kDesktopPlatform, embedder_support::GetProductAndVersion());
++    name.ua_metadata_override = embedder_support::GetUserAgentMetadata();
++    name.ua_metadata_override->mobile = false;
++    website->SetUserAgentOverride(name, /*override_in_new_tabs=*/false);
++  }
++  entry->SetIsOverridingUserAgent(desktop);
++  website->GetController().LoadOriginalRequestURL();
++}
++
++void PhoneSheet::OnPicture(content::WebContents* contents,
++                           ThumbnailTracker::CompressedThumbnailData data) {
++  tabs::TabInterface* const tab =
++      tabs::TabInterface::MaybeGetFromContents(contents);
++  if (!tab || !data || data->data.empty() || view_ != "tabs") {
++    return;
++  }
++  web_view_->web_contents()->GetWebUI()->CallJavascriptFunctionUnsafe(
++      "phone.picture", base::Value(tab->GetHandle().raw_value()),
++      base::Value(base::StrCat(
++          {"data:image/jpeg;base64,", base::Base64Encode(data->data)})));
++}
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.h b/chrome/browser/ui/views/phone/phone_sheet.h
+new file mode 100644
+index 0000000..c33d375
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_sheet.h
+@@ -0,0 +1,103 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SHEET_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SHEET_H_
++
++#include <memory>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/values.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "chrome/browser/ui/thumbnails/thumbnail_tracker.h"
++#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/widget/widget_observer.h"
++
++class BrowserWindowInterface;
++
++namespace content {
++class WebContents;
++}
++
++namespace tabs {
++class TabInterface;
++}
++
++namespace views {
++class WebView;
++}
++
++// Shows chrome://phone over a whole browser window: the tab cards, the menu or
++// the shield. phone.js describes what is said between the page and this class.
++// The page is loaded at the first use and then kept.
++class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
++ public:
++  DECLARE_USER_DATA(PhoneSheet);
++
++  explicit PhoneSheet(BrowserWindowInterface* browser);
++  ~PhoneSheet() override;
++
++  // Null without --phone-ui.
++  static PhoneSheet* From(BrowserWindowInterface* browser);
++
++  // `view` is "tabs", "menu" or "shield".
++  void Show(std::string_view view);
++
++  // For the page.
++  bool IsPage(const content::WebContents* contents) const;
++  void OnMessage(std::string_view name, const base::Value& argument);
++
++  // TabStripModelObserver:
++  void OnTabStripModelChanged(
++      TabStripModel* tab_strip_model,
++      const TabStripModelChange& change,
++      const TabStripSelectionChange& selection) override;
++  void OnTabChangedAt(tabs::TabInterface* tab,
++                      TabChangeType change_type) override;
++
++  // views::WidgetObserver:
++  void OnWidgetBoundsChanged(views::Widget* widget,
++                             const gfx::Rect& new_bounds) override;
++  void OnWidgetThemeChanged(views::Widget* widget) override;
++  void OnWidgetDestroying(views::Widget* widget) override;
++
++ private:
++  void Hide();
++  // Shows `view_` in the page, once that is loaded.
++  void ShowInPage();
++  void UpdatePage();
++  base::DictValue GetState() const;
++
++  // The normal windows of this user, private ones included.
++  std::vector<BrowserWindowInterface*> GetBrowsers() const;
++  // One that has tabs of this kind; null if there is none.
++  BrowserWindowInterface* FindBrowser(bool is_private) const;
++  // The tab, if it is one of those windows.
++  tabs::TabInterface* FindTab(int id) const;
++
++  void Select(int id);
++  void Close(const base::ListValue& ids);
++  void Run(std::string_view command);
++  void OpenTab(bool is_private);
++  void ToggleDesktopSite();
++  void OnPicture(content::WebContents* contents,
++                 ThumbnailTracker::CompressedThumbnailData data);
++
++  const raw_ptr<BrowserWindowInterface> browser_;
++  std::unique_ptr<views::Widget> widget_;
++  raw_ptr<views::WebView> web_view_ = nullptr;
++  bool ready_ = false;
++  std::string view_;
++  // Only while the tab cards are shown.
++  std::unique_ptr<ThumbnailTracker> pictures_;
++  base::ScopedObservation<views::Widget, views::WidgetObserver> window_{this};
++  ui::ScopedUnownedUserData<PhoneSheet> user_data_;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SHEET_H_
+diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+index 844603e..f17a6a2 100644
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -328,6 +328,7 @@ source_set("impl") {
+     "//chrome/browser/ui/views/page_action",
+     "//chrome/browser/ui/views/performance_controls",
+     "//chrome/browser/ui/views/phone:phone_bar",
++    "//chrome/browser/ui/views/phone:phone_sheet",
+     "//chrome/browser/ui/views/profiles:avatar_toolbar_button",
+     "//chrome/browser/ui/views/tabs:base",
+     "//chrome/browser/ui/views/tabs:tab_strip",
+diff --git a/chrome/browser/ui/views/toolbar/browser_app_menu_button.cc b/chrome/browser/ui/views/toolbar/browser_app_menu_button.cc
+index a355e98..d2d4aa9 100644
+--- a/chrome/browser/ui/views/toolbar/browser_app_menu_button.cc
++++ b/chrome/browser/ui/views/toolbar/browser_app_menu_button.cc
+@@ -16,6 +16,7 @@
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/app_menu/action_app_menu.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
++#include "chrome/browser/ui/views/phone/phone_sheet.h"
+ #include "chrome/browser/ui/views/toolbar/app_menu.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.h"
+@@ -227,6 +228,11 @@ void BrowserAppMenuButton::OnTouchUiChanged() {
+ }
+ 
+ void BrowserAppMenuButton::ButtonPressed(const ui::Event& event) {
++  if (PhoneSheet* const sheet = PhoneSheet::From(toolbar_view_->browser())) {
++    sheet->Show("menu");
++    return;
++  }
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   auto* const user_education =
+       BrowserUserEducationInterface::From(toolbar_view_->browser());
+diff --git a/chrome/browser/ui/webui/BUILD.gn b/chrome/browser/ui/webui/BUILD.gn
+index d22269b..5f77391 100644
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -52,6 +52,7 @@ source_set("configs") {
+     "//chrome/browser/browser_actuator/internals",
+     "//chrome/browser/contextual_tasks:ui",
+     "//chrome/browser/glic",
++    "//chrome/browser/ui/views/phone:phone_sheet",
+     "//chrome/browser/ui/webui/about",
+     "//chrome/browser/ui/webui/accessibility",
+     "//chrome/browser/ui/webui/actor_internals",
+diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+index 4aa4f20..7fcae5d 100644
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/browser/glic/experimental_opt_in/glic_experimental_opt_in_ui.h"
+ #include "chrome/browser/glic/host/glic_ui.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_internals_ui.h"
++#include "chrome/browser/ui/views/phone/phone_page_ui.h"
+ #include "chrome/browser/ui/webui/about/about_ui.h"
+ #include "chrome/browser/ui/webui/accessibility/accessibility_ui.h"
+ #include "chrome/browser/ui/webui/actor_internals/actor_internals_ui.h"
+@@ -272,6 +273,7 @@ void RegisterChromeWebUIConfigs() {
+ 
+   auto& map = content::WebUIConfigMap::GetInstance();
+   map.AddWebUIConfig(std::make_unique<AccessibilityUIConfig>());
++  map.AddWebUIConfig(std::make_unique<PhonePageUIConfig>());
+   map.AddWebUIConfig(std::make_unique<AutofillInternalsUIConfig>());
+   map.AddWebUIConfig(std::make_unique<BluetoothInternalsUIConfig>());
+   map.AddWebUIConfig(

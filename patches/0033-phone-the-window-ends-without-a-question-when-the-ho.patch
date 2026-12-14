@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 17:35:41 +0200
+Subject: [PATCH] phone: the window ends without a question when the home
+ screen closes it
+
+
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index b871995..5e47f9d 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -5474,6 +5474,13 @@ views::CloseRequestResult BrowserView::OnWindowCloseRequested() {
+     return views::CloseRequestResult::kCannotClose;
+   }
+ 
++  if (phone_ui::IsEnabled()) {
++    // The home screen has put the window away already: nobody would see a
++    // question, and the browser would stay.
++    UnloadController::From(browser_)->set_force_skip_warning_user_on_close(
++        true);
++  }
++
+   // Give beforeunload handlers, the user, or policy the chance to cancel the
+   // close before we hide the window below.
+   if (!UnloadController::From(browser_)->HandleBeforeClose()) {

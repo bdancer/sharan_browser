@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 21:43:04 +0200
+Subject: [PATCH] wayland: end the thread that reads the events before its
+ object goes
+
+With --in-process-gpu a thread of its own reads the Wayland socket and waits
+until the main thread took the events. At the end the main thread waits for
+that thread in turn, and the browser hung on almost every close.
+
+diff --git a/ui/events/platform/wayland/wayland_event_watcher.cc b/ui/events/platform/wayland/wayland_event_watcher.cc
+index e315a3e..f79fbd6 100644
+--- a/ui/events/platform/wayland/wayland_event_watcher.cc
++++ b/ui/events/platform/wayland/wayland_event_watcher.cc
+@@ -209,6 +209,13 @@ void WaylandEventWatcher::StopProcessingEvents() {
+         FROM_HERE,
+         base::BindOnce(&WaylandEventWatcher::StopProcessingEventsInternal,
+                        base::Unretained(this)));
++    // The thread uses the subclass, so it ends here and not in the destructor.
++    // It may be waiting for this one.
++    stopping_ = true;
++    wake_.Signal();
++    thread_.reset();
++    watching_thread_task_runner_ = nullptr;
++    stopping_ = false;
+   } else {
+     StopProcessingEventsInternal();
+   }
+@@ -276,24 +283,26 @@ void WaylandEventWatcher::WlDisplayCancelRead() {
+ void WaylandEventWatcher::WlDisplayDispatchPendingQueue() {
+   if (use_threaded_polling_ &&
+       watching_thread_task_runner_->BelongsToCurrentThread()) {
+-    base::WaitableEvent event;
+-    auto cb = base::BindOnce(
+-        &WaylandEventWatcher::WlDisplayDispatchPendingQueueInternal, weak_this_,
+-        &event);
+-    ui_thread_task_runner_->PostTask(FROM_HERE, std::move(cb));
+-    event.Wait();
++    if (stopping_) {
++      return;
++    }
++    ui_thread_task_runner_->PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            &WaylandEventWatcher::WlDisplayDispatchPendingQueueInternal,
++            weak_this_));
++    wake_.Wait();
+   } else {
+-    WlDisplayDispatchPendingQueueInternal(nullptr);
++    WlDisplayDispatchPendingQueueInternal();
+   }
+ }
+ 
+-void WaylandEventWatcher::WlDisplayDispatchPendingQueueInternal(
+-    base::WaitableEvent* event) {
++void WaylandEventWatcher::WlDisplayDispatchPendingQueueInternal() {
+   // wl_display_dispatch_queue_pending may block if dispatching events results
+   // in a tab dragging that spins a run loop, which doesn't return until it's
+   // over. Thus, signal before this function is called.
+-  if (event) {
+-    event->Signal();
++  if (use_threaded_polling_) {
++    wake_.Signal();
+   }
+   // If the dispatch fails, it must set the errno. Check that and stop the
+   // browser as this is an unrecoverable error.
+diff --git a/ui/events/platform/wayland/wayland_event_watcher.h b/ui/events/platform/wayland/wayland_event_watcher.h
+index 3af6b99..fc055e1 100644
+--- a/ui/events/platform/wayland/wayland_event_watcher.h
++++ b/ui/events/platform/wayland/wayland_event_watcher.h
+@@ -5,12 +5,14 @@
+ #ifndef UI_EVENTS_PLATFORM_WAYLAND_WAYLAND_EVENT_WATCHER_H_
+ #define UI_EVENTS_PLATFORM_WAYLAND_WAYLAND_EVENT_WATCHER_H_
+ 
++#include <atomic>
+ #include <string>
+ 
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/message_loop/message_pump_for_ui.h"
++#include "base/synchronization/waitable_event.h"
+ #include "base/threading/thread_checker.h"
+ 
+ struct wl_display;
+@@ -19,7 +21,6 @@ struct wl_event_queue;
+ namespace base {
+ class Thread;
+ class SingleThreadTaskRunner;
+-class WaitableEvent;
+ }  // namespace base
+ 
+ namespace ui {
+@@ -100,7 +101,7 @@ class WaylandEventWatcher {
+   void StartProcessingEventsThread();
+   void StartProcessingEventsInternal();
+   void StopProcessingEventsInternal();
+-  void WlDisplayDispatchPendingQueueInternal(base::WaitableEvent* event);
++  void WlDisplayDispatchPendingQueueInternal();
+ 
+   // Checks if |display_| has any error set. If so, |shutdown_cb_| is executed
+   // and false is returned.
+@@ -124,6 +125,11 @@ class WaylandEventWatcher {
+   // file for this header.
+   std::unique_ptr<base::Thread> thread_;
+ 
++  // Wakes |thread_| when the main thread took its events, or is about to stop
++  // it and won't take any more.
++  base::WaitableEvent wake_{base::WaitableEvent::ResetPolicy::AUTOMATIC};
++  std::atomic<bool> stopping_ = false;
++
+   // The original ui task runner where |this| has been created.
+   scoped_refptr<base::SingleThreadTaskRunner> ui_thread_task_runner_;
+ 

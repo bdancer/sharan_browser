@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 12:30:38 +0200
+Subject: [PATCH] phone: the tab cards and the menu come once they are drawn
+
+The page was seen at once, with the picture of the last time: the dark tab cards for a moment before the menu, and white at the first use.
+
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.cc b/chrome/browser/ui/views/phone/phone_sheet.cc
+index 7eee5cd..df26324 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.cc
++++ b/chrome/browser/ui/views/phone/phone_sheet.cc
+@@ -40,6 +40,7 @@
+ #include "content/public/browser/host_zoom_map.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_ui.h"
+ #include "content/public/common/url_constants.h"
+@@ -156,6 +157,10 @@ void PhoneSheet::Show(std::string_view view) {
+     web_view_->LoadInitialURL(GURL(kPageUrl));
+     window_.Observe(window);
+   }
++  if (!ready_) {
++    // Not before there is something to see: OnMessage() comes back here.
++    return;
++  }
+ 
+   TabStripModelObserver::StopObservingAll(this);
+   pictures_.reset();
+@@ -166,6 +171,11 @@ void PhoneSheet::Show(std::string_view view) {
+   // compositor does to every window.
+   widget_->SetBounds(
+       gfx::Rect(window_.GetSource()->GetWindowBoundsInScreen().size()));
++  if (!widget_->IsVisible()) {
++    // It still has the picture of the last time. Reveal()
++    // follows once the page has drawn what is shown now.
++    widget_->SetOpacity(0);
++  }
+   widget_->Show();
+   web_view_->RequestFocus();
+   ReleaseButtons(
+@@ -191,7 +201,9 @@ bool PhoneSheet::IsPage(const content::WebContents* contents) const {
+ void PhoneSheet::OnMessage(std::string_view name, const base::Value& argument) {
+   if (name == "ready") {
+     ready_ = true;
+-    ShowInPage();
++    if (!view_.empty()) {
++      Show(std::string(view_));
++    }
+   } else if (name == "hide") {
+     Hide();
+   } else if (name == "kind" && argument.is_bool()) {
+@@ -279,6 +291,8 @@ void PhoneSheet::ShowInPage() {
+   }
+   web_view_->web_contents()->GetWebUI()->CallJavascriptFunctionUnsafe(
+       "phone.show", base::Value(view_), GetState());
++  web_view_->web_contents()->GetPrimaryMainFrame()->InsertVisualStateCallback(
++      base::BindOnce(&PhoneSheet::Reveal, weak_factory_.GetWeakPtr()));
+   if (view_ != "tabs") {
+     return;
+   }
+@@ -291,6 +305,12 @@ void PhoneSheet::ShowInPage() {
+   }
+ }
+ 
++void PhoneSheet::Reveal(bool drawn) {
++  if (widget_) {
++    widget_->SetOpacity(1);
++  }
++}
++
+ void PhoneSheet::UpdatePage() {
+   if (ready_ && !view_.empty()) {
+     web_view_->web_contents()->GetWebUI()->CallJavascriptFunctionUnsafe(
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.h b/chrome/browser/ui/views/phone/phone_sheet.h
+index 6031794..93bdfc0 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.h
++++ b/chrome/browser/ui/views/phone/phone_sheet.h
+@@ -12,6 +12,7 @@
+ 
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "base/values.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+@@ -87,6 +88,8 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+   void Hide();
+   // Shows `view_` in the page, once that is loaded.
+   void ShowInPage();
++  // What ShowInPage() asked for is on the screen of the page.
++  void Reveal(bool drawn);
+   void UpdatePage();
+   base::DictValue GetState() const;
+ 
+@@ -119,6 +122,7 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+   std::unique_ptr<PhoneFiles> files_;
+   base::ScopedObservation<views::Widget, views::WidgetObserver> window_{this};
+   ui::ScopedUnownedUserData<PhoneSheet> user_data_;
++  base::WeakPtrFactory<PhoneSheet> weak_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SHEET_H_

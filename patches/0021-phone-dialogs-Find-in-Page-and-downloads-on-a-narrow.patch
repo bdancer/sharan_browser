@@ -1,0 +1,319 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 17:57:25 +0200
+Subject: [PATCH] phone: dialogs, Find in Page and downloads on a narrow screen
+
+
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+index 872b680..a3c3d30 100644
+--- a/chrome/browser/ui/phone/phone_ui.h
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -23,6 +23,8 @@ inline constexpr int kButtonWidth = 44;
+ inline constexpr int kButtonGap = 4;
+ inline constexpr int kBarPadding = 8;
+ inline constexpr int kBarSidePadding = 12;
++// The widest dialog, for a screen of 413.
++inline constexpr int kDialogWidth = 381;
+ // Nothing of ours is nearer to the notch than this.
+ inline constexpr int kNotchGap = 16;
+ 
+diff --git a/chrome/browser/ui/views/BUILD.gn b/chrome/browser/ui/views/BUILD.gn
+index eb30222..45070e8 100644
+--- a/chrome/browser/ui/views/BUILD.gn
++++ b/chrome/browser/ui/views/BUILD.gn
+@@ -205,6 +205,7 @@ source_set("layout_provider_impl") {
+     ":layout_provider",
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui/color:color_headers",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/views/location_bar",
+     "//components/omnibox/browser",
+     "//components/omnibox/common",
+@@ -1253,6 +1254,7 @@ source_set("chrome_views_delegate") {
+     deps += [
+       "//build:branding_buildflags",
+       "//chrome/app/theme:chrome_unscaled_resources",
++      "//chrome/browser/ui/phone:phone_ui",
+       "//chrome/browser/ui/views:native_widget_factory",
+       "//chrome/common:channel_info",
+       "//ui/base",
+@@ -1538,6 +1540,7 @@ source_set("find_bar_views") {
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/color:color_headers",
+     "//chrome/browser/ui/find_bar",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//chrome/browser/user_education",
+     "//components/find_in_page",
+diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/ui/views/chrome_layout_provider.cc
+index 2270a61..d71d43a 100644
+--- a/chrome/browser/ui/views/chrome_layout_provider.cc
++++ b/chrome/browser/ui/views/chrome_layout_provider.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/containers/fixed_flat_map.h"
+ #include "base/feature_list.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "components/omnibox/common/omnibox_features.h"
+@@ -63,7 +64,7 @@ gfx::Insets ChromeLayoutProvider::GetInsetsMetric(int metric) const {
+                                insets.right());
+     }
+     case views::INSETS_VECTOR_IMAGE_BUTTON:
+-      return gfx::Insets(4);
++      return gfx::Insets(phone_ui::IsEnabled() ? 12 : 4);
+     case views::InsetsMetric::INSETS_LABEL_BUTTON:
+       return touch_ui ? gfx::Insets::VH(8, 8)
+                       : LayoutProvider::GetInsetsMetric(metric);
+@@ -121,7 +122,10 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
+   CHECK_LT(metric, views::VIEWS_DISTANCE_MAX, base::NotFatalUntil::M162);
+ 
+   if (metric < views::VIEWS_DISTANCE_END) {
+-    return LayoutProvider::GetDistanceMetric(metric);
++    const int distance = LayoutProvider::GetDistanceMetric(metric);
++    // Only the widths of dialogs are larger.
++    return phone_ui::IsEnabled() ? std::min(distance, phone_ui::kDialogWidth)
++                                 : distance;
+   }
+ 
+   switch (static_cast<ChromeDistanceMetric>(metric)) {
+@@ -308,6 +312,11 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
+ }
+ 
+ int ChromeLayoutProvider::GetSnappedDialogWidth(int min_width) const {
++  if (phone_ui::IsEnabled()) {
++    return min_width <= kSmallDialogWidth ? kSmallDialogWidth
++                                          : std::max(min_width,
++                                                     phone_ui::kDialogWidth);
++  }
+   for (int snap_point :
+        {kSmallDialogWidth, kMediumDialogWidth, kLargeDialogWidth}) {
+     if (min_width <= snap_point) {
+diff --git a/chrome/browser/ui/views/chrome_views_delegate_linux.cc b/chrome/browser/ui/views/chrome_views_delegate_linux.cc
+index 4835c7c..fa89b8b 100644
+--- a/chrome/browser/ui/views/chrome_views_delegate_linux.cc
++++ b/chrome/browser/ui/views/chrome_views_delegate_linux.cc
+@@ -8,6 +8,7 @@
+ #include "base/feature_list.h"
+ #include "base/nix/xdg_util.h"
+ #include "build/branding_buildflags.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/native_widget_factory.h"
+ #include "chrome/common/channel_info.h"
+ #include "chrome/grit/chrome_unscaled_resources.h"
+@@ -62,6 +63,15 @@ int GetWindowIconResourceId() {
+ 
+ NativeWidgetType GetNativeWidgetTypeForInitParams(
+     const views::Widget::InitParams& params) {
++  // On the phone everything in a window is part of it: the compositor knows no
++  // popups. Given a surface of its own, Chromium's "Press Esc" made the whole
++  // screen black. Menus and tooltips have one as a popup, which works.
++  if (phone_ui::IsEnabled() && params.parent &&
++      params.type != views::Widget::InitParams::TYPE_MENU &&
++      params.type != views::Widget::InitParams::TYPE_TOOLTIP) {
++    return NativeWidgetType::kNativeWidgetAura;
++  }
++
+   // If this is a security surface, always use a toplevel window,
+   // otherwise it's possible for things like menus to obscure the view.
+   if (params.z_order &&
+diff --git a/chrome/browser/ui/views/download/BUILD.gn b/chrome/browser/ui/views/download/BUILD.gn
+index 869d40b..f0b2b72 100644
+--- a/chrome/browser/ui/views/download/BUILD.gn
++++ b/chrome/browser/ui/views/download/BUILD.gn
+@@ -93,6 +93,7 @@ source_set("download") {
+       "//chrome/browser/ui/download",
+       "//chrome/browser/ui/hats",
+       "//chrome/browser/ui/immersive:immersive_mode_controller",
++      "//chrome/browser/ui/phone:phone_ui",
+       "//chrome/browser/ui/tabs:tab_strip",
+       "//chrome/browser/ui/views/controls",
+       "//chrome/browser/ui/views/toolbar",
+diff --git a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
+index 272d8c4..1f883fd 100644
+--- a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
++++ b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
+@@ -32,6 +32,7 @@ DEFINE_USER_DATA(DownloadToolbarUIController);
+ #include "chrome/browser/ui/chrome_pages.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/browser/ui/views/download/bubble/download_bubble_contents_view.h"
+ #include "chrome/browser/ui/views/download/bubble/download_bubble_started_animation_views.h"
+@@ -614,6 +615,13 @@ void DownloadToolbarUIController::ShowBubble(
+   }
+ 
+   pending_bubble_ = true;
++  if (phone_ui::IsEnabled()) {
++    // There is no button for downloads, the bubble belongs to the address.
++    OnBubbleAnchorAssembled(
++        browser_view_->toolbar_button_provider()->GetBubbleAnchor(
++            std::nullopt));
++    return;
++  }
+   container->GetBubbleAnchorAsync(
+       kActionShowDownloads,
+       base::BindOnce(&DownloadToolbarUIController::OnBubbleAnchorAssembled,
+diff --git a/chrome/browser/ui/views/find_bar_view.cc b/chrome/browser/ui/views/find_bar_view.cc
+index 6732d1a..0d9cd35 100644
+--- a/chrome/browser/ui/views/find_bar_view.cc
++++ b/chrome/browser/ui/views/find_bar_view.cc
+@@ -21,6 +21,7 @@
+ #include "chrome/browser/ui/find_bar/find_bar_controller.h"
+ #include "chrome/browser/ui/find_bar/find_bar_state.h"
+ #include "chrome/browser/ui/find_bar/find_bar_state_factory.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/view_ids.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+@@ -190,8 +191,11 @@ FindBarView::FindBarView(FindBarHost* host) {
+   const gfx::Insets vector_button =
+       layout_provider->GetInsetsMetric(views::INSETS_VECTOR_IMAGE_BUTTON);
+   const auto vector_button_horizontal_margin =
+-      gfx::Insets::TLBR(0, horizontal_margin.left() - vector_button.left(), 0,
+-                        horizontal_margin.right() - vector_button.right());
++      phone_ui::IsEnabled()
++          ? gfx::Insets()
++          : gfx::Insets::TLBR(
++                0, horizontal_margin.left() - vector_button.left(), 0,
++                horizontal_margin.right() - vector_button.right());
+   const auto toast_control_vertical_margin = gfx::Insets::VH(kBasePadding, 0);
+   const auto toast_label_vertical_margin = gfx::Insets::VH(kBasePadding, 0);
+   const auto image_button_margins =
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index 8a568fb..5d728de 100644
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -1586,6 +1586,7 @@ source_set("tab_modal_dialog_host_impl") {
+     ":top_container_view",
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//chrome/browser/ui/views/toolbar",
+     "//components/split_tabs",
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index eda3d4d..d9db279 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -1403,7 +1403,9 @@ gfx::Rect BrowserView::GetFindBarBoundingBox() const {
+     }
+   }
+ 
+-  contents_bounds.Inset(gfx::Insets::TLBR(0, 0, 0, gfx::scrollbar_size()));
++  contents_bounds.Inset(
++      gfx::Insets::TLBR(phone_ui::IsBarAtBottom() ? phone_ui::kNotchGap : 0, 0,
++                        0, gfx::scrollbar_size()));
+   return multi_contents_view_->GetMirroredRect(contents_bounds);
+ }
+ 
+diff --git a/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc b/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
+index 7ad0e2b..4afd012 100644
+--- a/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
++++ b/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
+@@ -4,9 +4,12 @@
+ 
+ #include "chrome/browser/ui/views/frame/tab_modal_dialog_host.h"
+ 
++#include <algorithm>
++
+ #include "base/feature_list.h"
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/contents_container_view.h"
+@@ -84,6 +87,15 @@ void TabModalDialogHost::RemoveObserver(
+ }
+ 
+ gfx::Size TabModalDialogHost::GetMaximumDialogSize() {
++  if (phone_ui::IsBarAtBottom()) {
++    // What is seen of the website.
++    const views::View* const website = browser_view_->contents_container();
++    const gfx::Rect bar = browser_view_->toolbar()->ConvertRectToWidget(
++        browser_view_->toolbar()->GetLocalBounds());
++    return gfx::Size(
++        website->width(),
++        bar.y() - website->ConvertRectToWidget(website->GetLocalBounds()).y());
++  }
+   // Modals use NativeWidget and cannot be rendered beyond the browser
+   // window boundaries. Restricting them to the browser window bottom
+   // boundary and let the dialog to figure out a good layout.
+@@ -152,6 +164,10 @@ int TabModalDialogHost::GetDialogYCoordinate(int contents_container_view_y,
+     return std::min(contents_container_view_y - resize_area_overlap,
+                     max_y_coordinate);
+   }
++  if (phone_ui::IsBarAtBottom()) {
++    const int space = GetMaximumDialogSize().height() - dialog_height;
++    return contents_container_view_y + std::max(space / 2, 0);
++  }
+   return GetToolbarOverlappingYCoordinate();
+ }
+ 
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.cc b/chrome/browser/ui/views/phone/phone_sheet.cc
+index 32a49fb..bb5a2a7 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.cc
++++ b/chrome/browser/ui/views/phone/phone_sheet.cc
+@@ -36,10 +36,13 @@
+ #include "components/favicon/content/content_favicon_driver.h"
+ #include "components/security_state/core/security_state.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/host_zoom_map.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_ui.h"
++#include "content/public/common/url_constants.h"
++#include "third_party/blink/public/common/page/page_zoom.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/base/webui/web_ui_util.h"
+@@ -99,7 +102,18 @@ base::DictValue GetColors(bool is_private) {
+ }  // namespace
+ 
+ PhoneSheet::PhoneSheet(BrowserWindowInterface* browser)
+-    : browser_(browser), user_data_(browser->GetUnownedUserDataHost(), *this) {}
++    : browser_(browser), user_data_(browser->GetUnownedUserDataHost(), *this) {
++  // These pages are made for wide windows and would be cut off at the right.
++  // They need 550 and 600 units.
++  content::HostZoomMap* const zoom =
++      content::HostZoomMap::GetDefaultForBrowserContext(browser->GetProfile());
++  for (const auto& [host, factor] :
++       {std::pair("settings", .75), std::pair("history", 2 / 3.),
++        std::pair("bookmarks", 2 / 3.)}) {
++    zoom->SetZoomLevelForHostAndScheme(content::kChromeUIScheme, host,
++                                       blink::ZoomFactorToZoomLevel(factor));
++  }
++}
+ 
+ PhoneSheet::~PhoneSheet() {
+   // The view points to the page, which the widget owns.
+diff --git a/ui/views/controls/message_box_view.cc b/ui/views/controls/message_box_view.cc
+index c7a761e..fab8084 100644
+--- a/ui/views/controls/message_box_view.cc
++++ b/ui/views/controls/message_box_view.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <stddef.h>
+ 
++#include <algorithm>
+ #include <memory>
+ #include <numeric>
+ #include <string_view>
+@@ -106,7 +107,12 @@ MessageBoxView::MessageBoxView(const std::u16string& message,
+     : detect_directionality_(detect_directionality),
+       inter_row_vertical_spacing_(LayoutProvider::Get()->GetDistanceMetric(
+           DISTANCE_RELATED_CONTROL_VERTICAL)),
+-      message_width_(kDefaultMessageWidth) {
++      // Narrower where dialogs are, as on the phone.
++      message_width_(std::min(
++          kDefaultMessageWidth,
++          LayoutProvider::Get()->GetDistanceMetric(
++              DISTANCE_LARGE_MODAL_DIALOG_PREFERRED_WIDTH) -
++              LayoutProvider::Get()->GetInsetsMetric(INSETS_DIALOG).width())) {
+   const LayoutProvider* provider = LayoutProvider::Get();
+ 
+   auto horizontal_insets = GetHorizontalInsets(provider);

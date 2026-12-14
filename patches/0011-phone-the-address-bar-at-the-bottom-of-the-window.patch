@@ -1,0 +1,306 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 16:35:15 +0200
+Subject: [PATCH] phone: the address bar at the bottom of the window
+
+A layout of its own beside the ones for tabs, apps and popups. It shows
+the website and the toolbar and nothing else. --phone-bar-top puts the
+bar at the top. Dialogs keep away from the notch and from the bar.
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 4986e72..1f52f58 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -4483,6 +4483,7 @@ source_set("browser") {
+       "//chrome/browser/ui/views/frame:browser_view_layout_delegate",
+       "//chrome/browser/ui/views/frame:browser_view_layout_delegate_impl",
+       "//chrome/browser/ui/views/frame:browser_view_layout_impl",
++      "//chrome/browser/ui/views/frame:browser_view_phone_layout_impl",
+       "//chrome/browser/ui/views/frame:browser_view_popup_layout_impl",
+       "//chrome/browser/ui/views/frame:browser_view_tabbed_layout_impl",
+       "//chrome/browser/ui/views/frame:browser_widget",
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index 8585ad0..4bb462d 100644
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -2920,12 +2920,14 @@ source_set("browser_view_layout_core_impl") {
+   deps = [
+     ":browser_view_app_layout_impl",
+     ":browser_view_layout_delegate",
++    ":browser_view_phone_layout_impl",
+     ":browser_view_popup_layout_impl",
+     ":browser_view_tabbed_layout_impl",
+     ":multi_contents_view",
+     "//base",
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/views/exclusive_access",
+     "//chrome/browser/ui/web_applications",
+     "//components/web_modal",
+@@ -3024,6 +3026,31 @@ source_set("browser_view_app_layout_impl") {
+   ]
+ }
+ 
++source_set("browser_view_phone_layout_impl") {
++  public = [ "layout/browser_view_phone_layout_impl.h" ]
++  sources = [ "layout/browser_view_phone_layout_impl.cc" ]
++  public_deps = [
++    ":browser_view_layout",
++    ":browser_view_layout_delegate",
++    ":browser_view_layout_impl",
++  ]
++  deps = [
++    ":browser_view_header",
++    ":frame",
++    ":multi_contents_view",
++    ":shadow_overlay_view",
++    ":vertical_tab_strip_background_blur_backdrop",
++    ":vertical_tab_strip_region_view",
++    "//chrome/browser/ui/phone:phone_ui",
++    "//chrome/browser/ui/views/bookmarks",
++    "//chrome/browser/ui/views/infobars",
++    "//chrome/browser/ui/views/side_panel",
++    "//chrome/browser/ui/views/tabs/organizer",
++    "//ui/gfx/geometry",
++    "//ui/views",
++  ]
++}
++
+ source_set("browser_view_popup_layout_impl") {
+   public = [ "layout/browser_view_popup_layout_impl.h" ]
+   sources = [ "layout/browser_view_popup_layout_impl.cc" ]
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_layout.cc b/chrome/browser/ui/views/frame/layout/browser_view_layout.cc
+index 08df6d9..3126f31 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_layout.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_layout.cc
+@@ -11,10 +11,12 @@
+ #include "base/observer_list.h"
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/exclusive_access/exclusive_access_bubble_views.h"
+ #include "chrome/browser/ui/views/frame/layout/browser_view_app_layout_impl.h"
+ #include "chrome/browser/ui/views/frame/layout/browser_view_layout_delegate.h"
++#include "chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.h"
+ #include "chrome/browser/ui/views/frame/layout/browser_view_popup_layout_impl.h"
+ #include "chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+@@ -142,6 +144,10 @@ std::unique_ptr<BrowserViewLayout> BrowserViewLayout::CreateLayout(
+   if (browser) {
+     switch (browser->GetType()) {
+       case BrowserWindowInterface::Type::TYPE_NORMAL:
++        if (phone_ui::IsEnabled()) {
++          return std::make_unique<BrowserViewPhoneLayoutImpl>(
++              std::move(delegate), std::move(views));
++        }
+         return std::make_unique<BrowserViewTabbedLayoutImpl>(
+             std::move(delegate), std::move(views));
+       case BrowserWindowInterface::Type::TYPE_APP:
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_layout_impl.h b/chrome/browser/ui/views/frame/layout/browser_view_layout_impl.h
+index 60cf7cc..5c735df 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_layout_impl.h
++++ b/chrome/browser/ui/views/frame/layout/browser_view_layout_impl.h
+@@ -181,10 +181,10 @@ class BrowserViewLayoutImpl : public BrowserViewLayout {
+   // Retrieve dimensions of modal dialogs.
+ 
+   // Gets the top of the dialog anchoring area, in local coordinates.
+-  int GetDialogTop(const ProposedLayout& layout) const;
++  virtual int GetDialogTop(const ProposedLayout& layout) const;
+ 
+   // Gets the bottom of the dialog anchoring area, in local coordinates.
+-  int GetDialogBottom(const ProposedLayout& layout) const;
++  virtual int GetDialogBottom(const ProposedLayout& layout) const;
+ 
+   // BrowserViewLayout overrides:
+   gfx::Point GetDialogPosition(const gfx::Size& dialog_size) const final;
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+new file mode 100644
+index 0000000..2d05aa7
+--- /dev/null
++++ b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+@@ -0,0 +1,138 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
++#include "chrome/browser/ui/views/frame/shadow_overlay_view.h"
++#include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
++#include "chrome/browser/ui/views/frame/vertical_tab_strip_background_blur_backdrop.h"
++#include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
++#include "chrome/browser/ui/views/infobars/infobar_container_view.h"
++#include "chrome/browser/ui/views/side_panel/side_panel.h"
++#include "chrome/browser/ui/views/side_panel/side_panel_animation_content_view.h"
++#include "chrome/browser/ui/views/tabs/organizer/organizer_tray_view.h"
++#include "ui/gfx/geometry/insets.h"
++
++BrowserViewPhoneLayoutImpl::BrowserViewPhoneLayoutImpl(
++    std::unique_ptr<BrowserViewLayoutDelegate> delegate,
++    BrowserViewLayoutViews views)
++    : BrowserViewLayoutImpl(std::move(delegate), std::move(views)) {}
++
++BrowserViewPhoneLayoutImpl::~BrowserViewPhoneLayoutImpl() = default;
++
++gfx::Size BrowserViewPhoneLayoutImpl::GetMinimumSize(
++    const views::View* host) const {
++  // The shell decides about the size. With the keyboard up in landscape, little
++  // is left.
++  return gfx::Size(320, phone_ui::BarHeight() + 1);
++}
++
++BrowserViewPhoneLayoutImpl::ProposedLayout
++BrowserViewPhoneLayoutImpl::CalculateProposedLayout(
++    const BrowserLayoutParams& browser_params) const {
++  ProposedLayout layout;
++  BrowserLayoutParams params = browser_params;
++
++  if (views().window_scrim) {
++    layout.AddChild(views().window_scrim, params.visual_client_area);
++  }
++  // Seen only beside the notch.
++  if (IsParentedTo(views().main_background_region, views().browser_view)) {
++    layout.AddChild(views().main_background_region, params.visual_client_area,
++                    true);
++  }
++
++  // A website or video in full screen gets everything, beside the notch too.
++  const bool bar_visible = delegate().IsToolbarVisible();
++  if (bar_visible && !phone_ui::IsBarAtTop()) {
++    params.Inset(gfx::Insets::TLBR(phone_ui::NotchBottom(), 0, 0, 0));
++  }
++
++  if (IsParentedTo(views().top_container, views().browser_view)) {
++    auto& bar_layout = layout.AddChild(views().top_container, gfx::Rect());
++    gfx::Rect bar = CalculateTopContainerLayout(
++        bar_layout, params.InLocalCoordinates(params.visual_client_area),
++        /*needs_exclusion=*/false);
++    bar.set_origin(params.visual_client_area.origin());
++    if (phone_ui::IsBarAtTop()) {
++      params.SetTop(bar.bottom());
++    } else {
++      bar.set_y(params.visual_client_area.bottom() - bar.height());
++      params.Inset(gfx::Insets::TLBR(0, 0, bar.height(), 0));
++    }
++    bar_layout.bounds = bar;
++  }
++
++  if (IsParentedTo(views().infobar_container, views().browser_view)) {
++    gfx::Rect infobar_bounds;
++    const bool infobar_visible = delegate().IsInfobarVisible();
++    if (infobar_visible) {
++      infobar_bounds = params.visual_client_area;
++      infobar_bounds.set_height(
++          views().infobar_container->GetPreferredSize().height());
++      params.SetTop(infobar_bounds.bottom());
++    }
++    layout.AddChild(views().infobar_container, infobar_bounds, infobar_visible);
++  }
++
++  gfx::Rect contents = params.visual_client_area;
++  contents.set_height(std::max(contents.height(), 1));
++  layout.AddChild(views().multi_contents_view, contents);
++
++  for (views::View* view : std::initializer_list<views::View*>{
++           views().main_shadow_overlay.get(),
++           views().horizontal_tab_strip_region_view.get(),
++           views().vertical_tab_strip_region_view.get(),
++           views().vertical_tab_strip_background_blur_backdrop.get(),
++           views().organizer_tray.get(),
++           views().side_panel.get(),
++           views().side_panel_animation_content.get(),
++           views().side_panel_content_transition_scrim.get(),
++       }) {
++    if (IsParentedTo(view, views().browser_view)) {
++      layout.AddChild(view, gfx::Rect(), false);
++    }
++  }
++  return layout;
++}
++
++gfx::Rect BrowserViewPhoneLayoutImpl::CalculateTopContainerLayout(
++    ProposedLayout& layout,
++    BrowserLayoutParams params,
++    bool needs_exclusion) const {
++  const bool visible = delegate().IsToolbarVisible();
++  const gfx::Rect bar(params.visual_client_area.width(),
++                      visible ? phone_ui::BarHeight() : 0);
++  if (IsParentedTo(views().toolbar, views().top_container)) {
++    layout.AddChild(views().toolbar, bar, visible);
++  }
++  for (views::View* view : std::initializer_list<views::View*>{
++           views().bookmark_bar.get(),
++           views().horizontal_tab_strip_region_view.get(),
++           views().top_container_separator.get(),
++       }) {
++    if (IsParentedTo(view, views().top_container)) {
++      layout.AddChild(view, gfx::Rect(), false);
++    }
++  }
++  return bar;
++}
++
++int BrowserViewPhoneLayoutImpl::GetDialogTop(
++    const ProposedLayout& layout) const {
++  return phone_ui::SafeTop();
++}
++
++int BrowserViewPhoneLayoutImpl::GetDialogBottom(
++    const ProposedLayout& layout) const {
++  const ProposedLayout* const bar = layout.GetLayoutFor(views().top_container);
++  return bar && !phone_ui::IsBarAtTop() ? bar->bounds.y()
++                                        : views().browser_view->height();
++}
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.h b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.h
+new file mode 100644
+index 0000000..e0d005f
+--- /dev/null
++++ b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.h
+@@ -0,0 +1,39 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_FRAME_LAYOUT_BROWSER_VIEW_PHONE_LAYOUT_IMPL_H_
++#define CHROME_BROWSER_UI_VIEWS_FRAME_LAYOUT_BROWSER_VIEW_PHONE_LAYOUT_IMPL_H_
++
++#include <memory>
++
++#include "chrome/browser/ui/views/frame/layout/browser_view_layout.h"
++#include "chrome/browser/ui/views/frame/layout/browser_view_layout_delegate.h"
++#include "chrome/browser/ui/views/frame/layout/browser_view_layout_impl.h"
++
++// Lays out a normal browser window for a phone (see phone_ui.h): the website,
++// and the top container with the address bar, which is at the bottom here.
++// Tab strips, bookmark bar and side panels are never shown.
++class BrowserViewPhoneLayoutImpl : public BrowserViewLayoutImpl {
++ public:
++  BrowserViewPhoneLayoutImpl(
++      std::unique_ptr<BrowserViewLayoutDelegate> delegate,
++      BrowserViewLayoutViews views);
++  ~BrowserViewPhoneLayoutImpl() override;
++
++ protected:
++  // BrowserViewLayoutImpl:
++  gfx::Size GetMinimumSize(const views::View* host) const override;
++  ProposedLayout CalculateProposedLayout(
++      const BrowserLayoutParams& params) const override;
++  gfx::Rect CalculateTopContainerLayout(ProposedLayout& layout,
++                                        BrowserLayoutParams params,
++                                        bool needs_exclusion) const override;
++
++ private:
++  // BrowserViewLayoutImpl:
++  int GetDialogTop(const ProposedLayout& layout) const override;
++  int GetDialogBottom(const ProposedLayout& layout) const override;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_FRAME_LAYOUT_BROWSER_VIEW_PHONE_LAYOUT_IMPL_H_

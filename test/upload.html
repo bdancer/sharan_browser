@@ -1,0 +1,26 @@
+<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Upload</title>
+<style>body{margin:0;font:17px system-ui;background:#f4f5f9;color:#1b2030;padding:24px 18px}h1{font-size:24px;margin:0 0 16px}label{display:block;background:#fff;border-radius:14px;padding:16px;margin:0 0 12px;font-weight:600}input{display:block;margin-top:10px;font-size:15px;max-width:100%}li{margin:6px 0;overflow-wrap:anywhere}img{width:96px;height:96px;object-fit:cover;border-radius:10px;margin:4px}</style>
+<h1>Send Something</h1>
+<label>A Photo<input type=file id=photo accept="image/*" capture="environment"></label>
+<label>Several Files<input type=file id=several multiple></label>
+<label>A PDF<input type=file id=pdf accept=".pdf"></label>
+<div id=what>Nothing is chosen.</div><script>
+const size = n => n < 1e6 ? (n / 1e3).toFixed(1) + ' KB' : (n / 1e6).toFixed(1) + ' MB';
+for (const i of document.querySelectorAll('input')) {
+  i.oncancel = () => { window.got = 'canceled'; what.textContent = 'Canceled.'; };
+  i.onchange = async () => {
+    const files = [...i.files], got = [];
+    what.innerHTML = '<ul></ul>';
+    for (const f of files) {
+      const bytes = (await f.arrayBuffer()).byteLength;  // what a website would send
+      let sent = '';
+      if (location.protocol == 'http:') sent = ', sent: ' + await (await fetch('/upload', {method: 'POST', body: f})).text() + ' bytes';
+      got.push([f.name, f.size, bytes]);
+      const li = document.createElement('li');
+      li.textContent = `${f.name}, ${size(f.size)}, read: ${bytes} bytes${sent}`;
+      what.firstChild.append(li);
+      if (f.type.startsWith('image/')) { const m = document.createElement('img'); m.src = URL.createObjectURL(f); what.append(m); }
+    }
+    window.got = got;
+  };
+}</script>

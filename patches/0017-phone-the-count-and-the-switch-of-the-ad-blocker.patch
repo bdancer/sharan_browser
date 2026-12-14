@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 16:53:15 +0200
+Subject: [PATCH] phone: the count and the switch of the ad blocker
+
+The count comes from the title that uBlock Origin gives its button in
+each tab. Turning it on or off for a site is a new command in uBlock's
+commands.js, which is GPL-3.0 as this project is.
+
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index d256dab..48a4099 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -29,6 +29,8 @@ source_set("phone_bar") {
+ 
+ source_set("phone_sheet") {
+   sources = [
++    "phone_blocker.cc",
++    "phone_blocker.h",
+     "phone_page_ui.cc",
+     "phone_page_ui.h",
+     "phone_sheet.cc",
+@@ -45,6 +47,7 @@ source_set("phone_sheet") {
+   deps = [
+     "//chrome/app:command_ids",
+     "//chrome/browser:resources",
++    "//chrome/browser/extensions",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ssl",
+     "//chrome/browser/ui:browser_commands",
+@@ -63,8 +66,11 @@ source_set("phone_sheet") {
+     "//chrome/browser/ui/webui:webui_util",
+     "//components/embedder_support:user_agent",
+     "//components/favicon/content",
++    "//components/helium_services",
+     "//components/security_state/core",
+     "//components/tabs:public",
++    "//extensions/browser",
++    "//extensions/common",
+     "//services/network/public/mojom",
+     "//skia",
+     "//third_party/blink/public/common",
+diff --git a/chrome/browser/ui/views/phone/phone_blocker.cc b/chrome/browser/ui/views/phone/phone_blocker.cc
+new file mode 100644
+index 0000000..e922be4
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_blocker.cc
+@@ -0,0 +1,73 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_blocker.h"
++
++#include <memory>
++#include <string_view>
++#include <utility>
++
++#include "base/memory/scoped_refptr.h"
++#include "base/values.h"
++#include "chrome/browser/extensions/extension_tab_util.h"
++#include "components/helium_services/extension_ids.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/event_router.h"
++#include "extensions/browser/extension_action.h"
++#include "extensions/browser/extension_action_manager.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/common/extension.h"
++
++namespace {
++
++const extensions::Extension* GetBlocker(content::WebContents* contents) {
++  return extensions::ExtensionRegistry::Get(contents->GetBrowserContext())
++      ->enabled_extensions()
++      .GetByID(helium::kUBlockOriginComponentId);
++}
++
++}  // namespace
++
++PhoneBlockerState GetPhoneBlockerState(content::WebContents* contents) {
++  const extensions::Extension* const blocker = GetBlocker(contents);
++  const extensions::ExtensionAction* const button =
++      blocker ? extensions::ExtensionActionManager::Get(
++                    contents->GetBrowserContext())
++                    ->GetExtensionAction(*blocker)
++              : nullptr;
++  if (!button) {
++    return {};
++  }
++  // "uBlock Origin (14)" or "uBlock Origin (off)", set for each tab by
++  // setIcon() in its vapi-background.js.
++  const std::string title =
++      button->GetTitle(extensions::ExtensionTabUtil::GetTabId(contents));
++  const size_t open = title.rfind('(');
++  const size_t close = title.rfind(')');
++  if (open == std::string::npos || close == std::string::npos || close < open) {
++    return {.on = true};
++  }
++  const std::string text = title.substr(open + 1, close - open - 1);
++  if (text == "off") {
++    return {};
++  }
++  return {.on = true, .count = text == "0" ? std::string() : text};
++}
++
++void TogglePhoneBlocker(content::WebContents* contents) {
++  if (!GetBlocker(contents)) {
++    return;
++  }
++  // As if a key had been set for the command, see ExtensionKeybindingRegistry.
++  // The command is ours: third_party/ublock/js/commands.js.
++  auto arguments = base::MakeRefCounted<extensions::EventArgs>();
++  arguments->data.Append("toggle-trusted-status");
++  arguments->data.Append(base::Value());
++  content::BrowserContext* const context = contents->GetBrowserContext();
++  extensions::EventRouter::Get(context)->DispatchEventToExtension(
++      helium::kUBlockOriginComponentId,
++      std::make_unique<extensions::Event>(
++          extensions::events::COMMANDS_ON_COMMAND, "commands.onCommand",
++          std::move(arguments), context));
++}
+diff --git a/chrome/browser/ui/views/phone/phone_blocker.h b/chrome/browser/ui/views/phone/phone_blocker.h
+new file mode 100644
+index 0000000..48958ba
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_blocker.h
+@@ -0,0 +1,27 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BLOCKER_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BLOCKER_H_
++
++#include <string>
++
++namespace content {
++class WebContents;
++}
++
++// The built-in ad blocker (uBlock Origin) as the shield shows it.
++struct PhoneBlockerState {
++  // Whether it blocks on the website of this tab.
++  bool on = false;
++  // What it has blocked there, as it writes it: "14", "1.2k"; may be empty.
++  std::string count;
++};
++
++PhoneBlockerState GetPhoneBlockerState(content::WebContents* contents);
++
++// Turns it on or off for the website and loads the website again.
++void TogglePhoneBlocker(content::WebContents* contents);
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BLOCKER_H_
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.cc b/chrome/browser/ui/views/phone/phone_sheet.cc
+index ac503d4..32a49fb 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.cc
++++ b/chrome/browser/ui/views/phone/phone_sheet.cc
+@@ -29,6 +29,7 @@
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/phone/phone_blocker.h"
+ #include "chrome/browser/ui/views/theme_copying_widget.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+ #include "components/embedder_support/user_agent_utils.h"
+@@ -166,6 +167,12 @@ void PhoneSheet::OnMessage(std::string_view name, const base::Value& argument) {
+     Close(argument.GetList());
+   } else if (name == "command" && argument.is_string()) {
+     Run(argument.GetString());
++  } else if (name == "blockAds") {
++    // The website loads again, and UpdatePage() follows from that.
++    if (content::WebContents* const website =
++            browser_->GetTabStripModel()->GetActiveWebContents()) {
++      TogglePhoneBlocker(website);
++    }
+   }
+ }
+ 
+@@ -282,8 +289,10 @@ base::DictValue PhoneSheet::GetState() const {
+   state.Set("desktopSite", entry && entry->GetIsOverridingUserAgent());
+   state.Set("secure", website && chrome_security_state::GetSecurityLevel(
+                                      website) == security_state::SECURE);
+-  state.Set("blocksAds", true);
+-  state.Set("blocked", "");
++  const PhoneBlockerState blocker =
++      website ? GetPhoneBlockerState(website) : PhoneBlockerState();
++  state.Set("blocksAds", blocker.on);
++  state.Set("blocked", blocker.count);
+   return state;
+ }
+ 
+diff --git a/third_party/ublock/js/commands.js b/third_party/ublock/js/commands.js
+index 8c7768f..cf51547 100644
+--- a/third_party/ublock/js/commands.js
++++ b/third_party/ublock/js/commands.js
+@@ -174,6 +174,16 @@ vAPI.commands.onCommand.addListener(async command => {
+         });
+         vAPI.tabs.reload(tab.id);
+         break;
++    // Helium for the Jolla Phone, 2026-12-12: what the large button of the
++    // popup does, for the shield in the address bar.
++    case 'toggle-trusted-status': {
++        const pageStore = µb.pageStoreFromTabId(tab.id);
++        if ( pageStore === null ) { break; }
++        pageStore.toggleTrustedStatus(µb.normalizeTabURL(tab.id, tab.url), '');
++        µb.updateToolbarIcon(tab.id, 0b111);
++        vAPI.tabs.reload(tab.id);
++        break;
++    }
+     default:
+         break;
+     }
+diff --git a/third_party/ublock/manifest.json b/third_party/ublock/manifest.json
+index df670d6..a7b6934 100644
+--- a/third_party/ublock/manifest.json
++++ b/third_party/ublock/manifest.json
+@@ -33,6 +33,9 @@
+     },
+     "toggle-javascript": {
+       "description": "__MSG_toggleJavascript__"
++    },
++    "toggle-trusted-status": {
++      "description": "Turn the ad blocker on or off for this site"
+     }
+   },
+   "content_scripts": [

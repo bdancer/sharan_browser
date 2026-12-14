@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 15:27:35 +0200
+Subject: [PATCH] web preferences: lay websites out as on a phone with
+ --enable-viewport
+
+On Linux the switch only sets viewport_enabled; the viewport tag itself stays
+ignored and the zoom limits stay those of a desktop.
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 7b1abbe..63249f3 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -470,6 +470,7 @@
+ #include "ui/base/clipboard/clipboard_metadata.h"
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
+ #include "ui/base/page_transition_types.h"
++#include "ui/base/pointer/pointer_device.h"
+ #include "ui/base/resource/resource_bundle.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/color/color_provider.h"
+@@ -4772,6 +4773,40 @@ content::TtsPlatform* ChromeContentBrowserClient::GetTtsPlatform() {
+ #endif
+ }
+ 
++#if BUILDFLAG(IS_LINUX)
++namespace {
++
++// --enable-viewport: websites are laid out as on a phone. The viewport tag
++// counts, and a page without one is laid out 980 wide and shrunk to fit. The
++// browser's own pages and extensions have no such tag and stay as they are.
++// Returns whether something changed.
++bool ApplyPhoneViewport(content::SiteInstance& main_frame_site,
++                        WebPreferences* web_prefs) {
++  const auto& site = main_frame_site.GetSecurityPrincipal();
++  const bool phone = base::CommandLine::ForCurrentProcess()->HasSwitch(
++                         switches::kEnableViewport) &&
++                     (site.SchemeIs(url::kHttpScheme) ||
++                      site.SchemeIs(url::kHttpsScheme) ||
++                      site.SchemeIs(url::kFileScheme));
++  if (web_prefs->viewport_enabled == phone &&
++      web_prefs->viewport_meta_enabled == phone) {
++    return false;
++  }
++  web_prefs->viewport_enabled = phone;
++  web_prefs->viewport_meta_enabled = phone;
++  web_prefs->viewport_style = phone ? blink::mojom::ViewportStyle::kMobile
++                                    : blink::mojom::ViewportStyle::kDefault;
++  web_prefs->shrinks_viewport_contents_to_fit = phone;
++  web_prefs->main_frame_resizes_are_orientation_changes = phone;
++  // The values of Android.
++  web_prefs->default_minimum_page_scale_factor = phone ? 0.25f : 1.f;
++  web_prefs->default_maximum_page_scale_factor = phone ? 5.f : 4.f;
++  return true;
++}
++
++}  // namespace
++#endif  // BUILDFLAG(IS_LINUX)
++
+ void ChromeContentBrowserClient::OverrideWebPreferences(
+     WebContents* web_contents,
+     content::SiteInstance& main_frame_site,
+@@ -5130,6 +5165,19 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+       base::FeatureList::IsEnabled(features::kTouchDragAndDrop);
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX)
++  ApplyPhoneViewport(main_frame_site, web_prefs);
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kEnableViewport)) {
++    // A finger, also when the compositor announces a mouse as Sailfish's does.
++    web_prefs->available_pointer_types = ui::POINTER_TYPE_COARSE;
++    web_prefs->primary_pointer_type =
++        blink::mojom::PointerType::kPointerCoarseType;
++    web_prefs->available_hover_types = ui::HOVER_TYPE_NONE;
++    web_prefs->primary_hover_type = blink::mojom::HoverType::kHoverNone;
++  }
++#endif
++
+   for (auto& parts : extra_parts_) {
+     parts->OverrideWebPreferences(web_contents, main_frame_site, web_prefs);
+   }
+@@ -5214,6 +5262,10 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
+   }
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE) && !BUILDFLAG(IS_ANDROID)
+ 
++#if BUILDFLAG(IS_LINUX)
++  prefs_changed |= ApplyPhoneViewport(main_frame_site, web_prefs);
++#endif
++
+   for (auto& parts : extra_parts_) {
+     prefs_changed |= parts->OverrideWebPreferencesAfterNavigation(
+         web_contents, main_frame_site, web_prefs);

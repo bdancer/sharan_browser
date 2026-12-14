@@ -1,0 +1,3898 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 13:11:54 +0200
+Subject: [PATCH] phone: the built-in pages and a file chooser in the phone's
+ style
+
+The settings, the history, the downloads, the bookmarks and the passwords
+were Chromium's pages for wide windows, shrunk to fit. With --phone-ui
+UsePhonePages() gives them another page at the same address. It uses what
+Chromium offers to these addresses, and has only what does something on a
+phone.
+
+A website that wanted a file got none: there is no portal and no GTK or Qt
+dialog on Sailfish. The sheet shows photos and files now.
+
+diff --git a/chrome/browser/browser_resources.grd b/chrome/browser/browser_resources.grd
+index 5d8e7aa..217b0b8 100644
+--- a/chrome/browser/browser_resources.grd
++++ b/chrome/browser/browser_resources.grd
+@@ -99,6 +99,14 @@
+       <include name="IDR_PHONE_HTML" file="resources\phone\phone.html" type="BINDATA" />
+       <include name="IDR_PHONE_CSS" file="resources\phone\phone.css" type="BINDATA" />
+       <include name="IDR_PHONE_JS" file="resources\phone\phone.js" type="BINDATA" />
++      <include name="IDR_PHONE_FILES_JS" file="resources\phone\files.js" type="BINDATA" />
++      <include name="IDR_PHONE_PAGES_HTML" file="resources\phone\pages.html" type="BINDATA" />
++      <include name="IDR_PHONE_PAGES_CSS" file="resources\phone\pages.css" type="BINDATA" />
++      <include name="IDR_PHONE_PAGES_JS" file="resources\phone\pages.js" type="BINDATA" />
++      <include name="IDR_PHONE_FRAME_JS" file="resources\phone\frame.js" type="BINDATA" />
++      <include name="IDR_PHONE_SETTINGS_JS" file="resources\phone\settings.js" type="BINDATA" />
++      <include name="IDR_PHONE_LISTS_JS" file="resources\phone\lists.js" type="BINDATA" />
++      <include name="IDR_PHONE_UTIL_JS" file="resources\phone\util.js" type="BINDATA" />
+       <include name="IDR_PHONE_START_HTML" file="resources\phone\start.html" type="BINDATA" />
+       <include name="IDR_PHONE_START_CSS" file="resources\phone\start.css" type="BINDATA" />
+       <include name="IDR_PHONE_START_JS" file="resources\phone\start.js" type="BINDATA" />
+diff --git a/chrome/browser/resources/phone/files.js b/chrome/browser/resources/phone/files.js
+new file mode 100644
+index 0000000..9eca57f
+--- /dev/null
++++ b/chrome/browser/resources/phone/files.js
+@@ -0,0 +1,169 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++// @ts-check
++
++/**
++ * The file chooser, for a website that wants a file and for the settings. The
++ * browser knows the files, see phone_files.h. Here they are numbers:
++ *
++ *   openFolder: id            answered with phone.folder(folder)
++ *   choose: [id, ...]         and the sheet goes
++ *
++ * @typedef {{id: number, name: string, type: string, kind: string,
++ *            size: number, time: number}} Entry
++ * @typedef {{id: number, title: string, entries: Entry[]}} Folder
++ * @typedef {{multiple: boolean, folder: boolean, photos: boolean}} Options
++ */
++
++import {dayText, get, icon, make, send, sizeText} from './util.js';
++
++const PLACES = 0;
++const PHOTOS = -1;
++
++const list = get('#fileList', HTMLElement);
++const add = get('#addFiles', HTMLButtonElement);
++
++/** @type {Options} */
++let options = {multiple: false, folder: false, photos: false};
++/** The way to the folder that is shown. @type {Folder[]} */
++let path = [];
++/** The one that is waited for. */
++let wanted = PLACES;
++/** @type {Set<number>} */
++let chosen = new Set();
++
++/** @param {number} id */
++function open(id) {
++  wanted = id;
++  send('openFolder', id);
++}
++
++/** @param {Entry} entry */
++function choose(entry) {
++  if (!options.multiple) {
++    send('choose', [entry.id]);
++    return;
++  }
++  if (!chosen.delete(entry.id)) {
++    chosen.add(entry.id);
++  }
++  draw();
++}
++
++/** @param {Entry} entry */
++function photo(entry) {
++  const button = make('button', {className: 'photo', ariaLabel: entry.name});
++  if (entry.kind === 'image') {
++    const type = encodeURIComponent(entry.type);
++    button.append(make('img', {
++      alt: '',
++      loading: 'lazy',
++      decoding: 'async',
++      src: `picture/${entry.id}.${type}`,
++    }));
++  } else {
++    button.append(icon('video'), make('span', {}, entry.name));
++  }
++  return button;
++}
++
++/** @param {Entry} entry */
++function row(entry) {
++  const kind = entry.kind === 'file' ? 'file' : entry.kind;
++  const about = entry.kind === 'folder' ?
++      '' :
++      `${sizeText(entry.size)}, ${dayText(entry.time)}`;
++  return make(
++      'button', {className: 'file'}, icon(kind),
++      make(
++          'span', {}, make('b', {}, entry.name),
++          ...(about ? [make('small', {}, about)] : [])),
++      ...(entry.kind === 'folder' ? [icon('chevron-right')] : []));
++}
++
++function draw() {
++  const folder = path.at(-1);
++  if (!folder) {
++    return;
++  }
++  const photos = folder.id === PHOTOS;
++  get('#sources', HTMLElement).hidden = !options.photos;
++  get('#photos', HTMLElement).ariaSelected = String(photos);
++  get('#places', HTMLElement).ariaSelected = String(!photos);
++  get('#folderBack', HTMLElement).hidden = path.length < 2;
++  get('#fileTitle', HTMLElement).textContent = folder.title ||
++      (options.folder       ? 'Choose a Folder' :
++           options.multiple ? (photos ? 'Choose Photos' : 'Choose Files') :
++           photos           ? 'Choose a Photo' :
++                              'Choose a File');
++
++  for (const [i, element] of [...list.children].entries()) {
++    const entry = folder.entries[i];
++    if (entry && options.multiple && entry.kind !== 'folder') {
++      element.ariaPressed = String(chosen.has(entry.id));
++    }
++  }
++  get('#noFiles', HTMLElement).hidden = folder.entries.length > 0;
++  get('#noFiles b', HTMLElement).textContent = photos ? 'No Photos' :
++      options.folder                                  ? 'No Folders' :
++                                                        'No Files';
++  get('#noFiles span', HTMLElement).textContent = photos ?
++      'Photos, videos and downloads are searched.' :
++      options.folder ? 'You can choose this one.' :
++                       'There is nothing here that the website takes.';
++
++  add.hidden = !options.multiple && !options.folder;
++  add.disabled = options.folder ? folder.id === PLACES : chosen.size === 0;
++  add.textContent = options.folder ? 'Choose This Folder' :
++      chosen.size === 0            ? 'Add' :
++                                     `Add ${chosen.size}`;
++}
++
++get('#photos', HTMLElement).onclick = () => open(PHOTOS);
++get('#places', HTMLElement).onclick = () => open(PLACES);
++get('#folderBack', HTMLElement).onclick = folderBack;
++add.onclick = () =>
++    send('choose', options.folder ? [path.at(-1)?.id] : [...chosen]);
++
++/** @return {boolean} Whether there was a folder above. */
++export function folderBack() {
++  if (path.length < 2) {
++    return false;
++  }
++  path.pop();
++  const above = path.pop();
++  if (above) {
++    wanted = above.id;
++    showFolder(above);
++  }
++  return true;
++}
++
++/** @param {Options} newOptions */
++export function startFiles(newOptions) {
++  options = newOptions;
++  path = [];
++  chosen = new Set();
++  list.replaceChildren();
++  open(options.photos ? PHOTOS : PLACES);
++}
++
++/** @param {Folder} folder */
++export function showFolder(folder) {
++  if (folder.id !== wanted) {
++    return;
++  }
++  path = folder.id > 0 ? [...path, folder] : [folder];
++  const photos = folder.id === PHOTOS;
++  list.className = photos ? 'photos' : '';
++  list.replaceChildren(...folder.entries.map(entry => {
++    const element = photos ? photo(entry) : row(entry);
++    element.onclick = () =>
++        entry.kind === 'folder' ? open(entry.id) : choose(entry);
++    return element;
++  }));
++  list.scrollTop = 0;
++  draw();
++}
+diff --git a/chrome/browser/resources/phone/frame.js b/chrome/browser/resources/phone/frame.js
+new file mode 100644
+index 0000000..dee6625
+--- /dev/null
++++ b/chrome/browser/resources/phone/frame.js
+@@ -0,0 +1,375 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++/**
++ * What the pages are made of: cards with rows, switches, choices and questions,
++ * and the way to the browser. See pages.js.
++ *
++ * A row is {icon, image, title, about, value, go, single, bad, off, onclick,
++ * end}: `go` is an arrow at the end, `end` is an element there.
++ */
++
++import {get, icon, make} from './util.js';
++
++// To the browser and back: what Chromium's resources/js/cr.ts does.
++
++const answers = new Map();
++const listeners = new Map();
++
++/** Answered by ResolveJavascriptCallback(). */
++export function ask(name, ...parameters) {
++  return new Promise((resolve, reject) => {
++    const id = `${name}_${answers.size}_${Date.now()}`;
++    answers.set(id, {resolve, reject});
++    chrome.send(name, [id, ...parameters]);
++  });
++}
++
++/** Called by FireWebUIListener(). */
++export function listen(name, callback) {
++  listeners.set(name, callback);
++}
++
++window.cr = {
++  webUIResponse(id, success, response) {
++    const answer = answers.get(id);
++    answers.delete(id);
++    (success ? answer?.resolve : answer?.reject)?.(response);
++  },
++  webUIListenerCallback(name, ...parameters) {
++    listeners.get(name)?.(...parameters);
++  },
++};
++
++// What is saved. The browser tells what changes, also by itself.
++
++const prefs = new Map();
++
++export async function loadPrefs(onChange) {
++  const store = chrome.settingsPrivate;
++  for (const {key, value} of await store.getAllPrefs()) {
++    prefs.set(key, value);
++  }
++  store.onPrefsChanged.addListener(changed => {
++    const news = changed.filter(
++        ({key, value}) =>
++            JSON.stringify(prefs.get(key)) !== JSON.stringify(value));
++    for (const {key, value} of changed) {
++      prefs.set(key, value);
++    }
++    if (news.length > 0) {
++      onChange();
++    }
++  });
++}
++
++export const pref = key => prefs.get(key);
++
++export function setPref(key, value) {
++  prefs.set(key, value);
++  return chrome.settingsPrivate.setPref(key, value);
++}
++
++// Cards and rows.
++
++export const card = (...rows) => make('div', {className: 'card'}, ...rows);
++export const heading = text => make('h2', {}, text);
++export const note = text => make('p', {}, text);
++
++export function nothing(name, title, about) {
++  return make(
++      'div', {className: 'none'}, icon(name), make('b', {}, title),
++      about ?? '');
++}
++
++export function row({
++  icon: name,
++  image,
++  title,
++  about,
++  value,
++  go,
++  single,
++  bad,
++  off,
++  onclick,
++  end,
++}) {
++  // Two buttons cannot be in each other.
++  const element = make(onclick && !end ? 'button' : 'div', {
++    className: `row${single ? ' single' : ''}${bad ? ' bad' : ''}`,
++    disabled: Boolean(off),
++  });
++  if (image !== undefined) {
++    element.append(make('img', {
++      alt: '',
++      src: 'chrome://favicon2/?size=24&scaleFactor=2x&pageUrl=' +
++          encodeURIComponent(image),
++    }));
++  } else if (name) {
++    element.append(icon(name));
++  }
++  const text = make(
++      'div', {}, make('b', {}, title),
++      ...(about ? [make('small', {}, about)] : []));
++  element.append(text);
++  if (value !== undefined) {
++    element.append(make('span', {className: 'value'}, value));
++  }
++  if (go) {
++    const arrow = icon('chevron-right');
++    arrow.classList.add('go');
++    element.append(arrow);
++  }
++  if (end) {
++    element.append(end);
++    if (onclick) {
++      text.role = 'button';
++      text.tabIndex = 0;
++    }
++  }
++  if (onclick) {
++    (end ? text : element).onclick = onclick;
++  }
++  return element;
++}
++
++/** A small button for the end of a row. */
++export function more(name, label, onclick) {
++  return make(
++      'button', {className: 'more', ariaLabel: label, onclick}, icon(name));
++}
++
++/** A row with a switch. `change` gets what it is now. */
++export function toggle({on, change, ...rest}) {
++  const element = row({
++    ...rest,
++    onclick() {
++      on = !on;
++      element.ariaChecked = String(on);
++      change(on);
++    },
++  });
++  element.role = 'switch';
++  element.ariaChecked = String(on);
++  return element;
++}
++
++/** A switch for something that is saved. */
++export function prefToggle(key, rest, {on = true, off = false} = {}) {
++  return toggle({
++    on: pref(key) === on,
++    change: now => setPref(key, now ? on : off),
++    ...rest,
++  });
++}
++
++/**
++ * One of several. `options` are {value, title, about}.
++ */
++export function choices({options, value, change}) {
++  const rows = options.map(option => {
++    const element = row({
++      ...option,
++      value: undefined,
++      onclick() {
++        for (const other of rows) {
++          other.ariaChecked = String(other === element);
++        }
++        change(option.value);
++      },
++    });
++    element.role = 'radio';
++    element.ariaChecked = String(option.value === value);
++    return element;
++  });
++  const list = card(...rows);
++  list.role = 'radiogroup';
++  return list;
++}
++
++export function button(title, onclick, className = 'button main') {
++  return make('button', {className, onclick}, title);
++}
++
++export function field(placeholder, oninput) {
++  const input = make('input', {
++    type: 'search',
++    placeholder,
++    ariaLabel: placeholder,
++    autocomplete: 'off',
++    spellcheck: false,
++    enterKeyHint: 'search',
++    oninput: () => oninput(input.value.trim()),
++  });
++  return make('label', {className: 'field'}, icon('search'), input);
++}
++
++/**
++ * `fields` are {name, title, type, value, required}. `save` gets an object with
++ * the values.
++ */
++export function form(fields, title, save) {
++  const inputs =
++      fields.map(({name, type, value, required, hint}) => make('input', {
++                   name,
++                   type: type ?? 'text',
++                   value: value ?? '',
++                   required: Boolean(required),
++                   placeholder: hint ?? '',
++                   autocomplete: 'off',
++                   spellcheck: false,
++                 }));
++  const done = make('button', {className: 'button main'}, title);
++  const check = () => {
++    done.disabled = inputs.some(input => !input.checkValidity());
++  };
++  const element = make(
++      'form', {
++        noValidate: true,
++        oninput: check,
++        onsubmit(event) {
++          event.preventDefault();
++          save(Object.fromEntries(
++              inputs.map(input => [input.name, input.value.trim()])));
++        },
++      },
++      card(...fields.map(
++          (entry, i) => make(
++              'label', {className: 'row'}, make('small', {}, entry.title),
++              inputs[i]))),
++      done);
++  check();
++  return element;
++}
++
++// Over the page.
++
++const sheet = get('dialog', HTMLDialogElement);
++
++function openSheet(title, ...content) {
++  sheet.replaceChildren(make('h3', {id: 'sheetTitle'}, title), ...content);
++  sheet.showModal();
++}
++
++sheet.onclick = event => {
++  if (event.target === sheet && event.offsetY < 0) {
++    sheet.close();
++  }
++};
++let start = NaN;
++sheet.addEventListener('touchstart', event => {
++  start = sheet.scrollTop > 0 ? NaN : event.changedTouches[0].clientY;
++}, {passive: true});
++sheet.addEventListener('touchend', event => {
++  if (event.changedTouches[0].clientY - start > 60) {
++    sheet.close();
++  }
++});
++
++/** What can be done with a row: `actions` are rows. */
++export function menu(title, actions) {
++  openSheet(title, ...actions.map(action => row({
++                                    ...action,
++                                    onclick() {
++                                      sheet.close();
++                                      action.onclick();
++                                    },
++                                  })));
++}
++
++/** One of several, in a sheet. */
++export function pick({title, options, value, change}) {
++  const list = choices({
++    options,
++    value,
++    change(now) {
++      sheet.close();
++      change(now);
++    },
++  });
++  openSheet(title, list);
++}
++
++/** A row which shows what is chosen and opens pick(). */
++export function picker({options, value, change, title, ...rest}) {
++  const element = row({
++    ...rest,
++    title,
++    value: options.find(option => option.value === value)?.title ?? '',
++    go: true,
++    onclick: () => pick({
++      title,
++      options,
++      value,
++      change(now) {
++        value = now;
++        element.querySelector('.value').textContent =
++            options.find(option => option.value === now)?.title ?? '';
++        change(now);
++      },
++    }),
++  });
++  return element;
++}
++
++export function confirm(title, text, action, run) {
++  openSheet(
++      title, make('p', {}, text),
++      make(
++          'div', {className: 'buttons'},
++          button('Cancel', () => sheet.close(), 'button'),
++          button(action, () => {
++            sheet.close();
++            run();
++          })));
++}
++
++let toastTimer = 0;
++
++export function toast(text) {
++  const element = get('#toast', HTMLElement);
++  element.textContent = text;
++  element.hidden = false;
++  clearTimeout(toastTimer);
++  toastTimer = setTimeout(() => {
++    element.hidden = true;
++  }, 2500);
++}
++
++// From page to page.
++
++let show = () => {};
++
++/** For pages.js. */
++export function setShow(callback) {
++  show = callback;
++}
++
++/** To another page. The way back leads here. */
++export function go(address) {
++  const url = new URL(address, location.href);
++  history.replaceState({...history.state, y: scrollY}, '');
++  if (url.origin !== location.origin) {
++    location.href = url.href;
++    return;
++  }
++  history.pushState({deep: true}, '', url);
++  show(0);
++}
++
++/** To the page before, or to `up` if there was none. */
++export function back(up) {
++  if (history.state?.deep) {
++    history.back();
++  } else {
++    history.replaceState({}, '', up);
++    show(0);
++  }
++}
++
++/** The same page again. */
++export function refresh() {
++  show(scrollY);
++}
+diff --git a/chrome/browser/resources/phone/lists.js b/chrome/browser/resources/phone/lists.js
+new file mode 100644
+index 0000000..4279183
+--- /dev/null
++++ b/chrome/browser/resources/phone/lists.js
+@@ -0,0 +1,470 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++/**
++ * chrome://history, chrome://downloads, chrome://bookmarks and
++ * chrome://password-manager.
++ */
++
++import {ask, button, card, confirm, field, form, go, heading, menu, more, nothing, pick, prefToggle, refresh, row, toast} from './frame.js';
++import {dayText, make, sizeText} from './util.js';
++
++const open = url => {
++  location.href = url;
++};
++
++// The history.
++
++/** "Today", "Yesterday" or "Saturday, December 12". */
++function dayName(time) {
++  const day = new Date(time).toDateString();
++  const now = new Date();
++  if (day === now.toDateString()) {
++    return 'Today';
++  }
++  now.setDate(now.getDate() - 1);
++  return day === now.toDateString() ?
++      'Yesterday' :
++      new Date(time).toLocaleDateString(
++          'en-US', {weekday: 'long', month: 'long', day: 'numeric'});
++}
++
++export async function historyPage() {
++  const list = make('div');
++  let words = '';
++  let pages = [];
++  let all = false;
++
++  const load = async () => {
++    const asked = words;
++    const next = await ask('phoneHistory', words, pages.at(-1)?.time ?? 0);
++    if (asked === words) {
++      all = next.length === 0;
++      pages.push(...next);
++      draw();
++    }
++  };
++  const search = now => {
++    words = now;
++    pages = [];
++    load();
++  };
++  const forget = ({url}) => {
++    chrome.send('phoneForget', [url]);
++    pages = pages.filter(page => page.url !== url);
++    draw();
++  };
++  const entry = page => row({
++    image: page.url,
++    title: page.title || page.url,
++    about: new URL(page.url).host || page.url,
++    single: true,
++    onclick: () => open(page.url),
++    end: more('x', 'Remove', () => forget(page)),
++  });
++  const draw = () => {
++    const days = Map.groupBy(pages, ({time}) => dayName(time));
++    list.replaceChildren(
++        ...[...days].flatMap(
++            ([day, those]) => [heading(day), card(...those.map(entry))]),
++        ...(pages.length > 0 ?
++                [] :
++                [
++                  nothing(
++                      'history', words ? 'Nothing Found' : 'No History',
++                      words ? 'Titles and addresses are searched.' :
++                              'The websites you open are listed here.'),
++                ]),
++        ...(all || pages.length === 0 ? [] : [
++          button('Show More', load, 'button'),
++        ]));
++  };
++  await load();
++  return {
++    title: 'History',
++    content: [
++      field('Search History', search),
++      card(row({
++        icon: 'trash',
++        title: 'Clear Browsing Data',
++        go: true,
++        onclick: () => go('chrome://settings/clearBrowserData'),
++      })),
++      list,
++    ],
++  };
++}
++
++// The downloads.
++
++const STATES = {
++  paused: 'Paused',
++  dangerous: 'This file can be dangerous.',
++  interrupted: 'Stopped',
++  failed: 'Failed',
++  canceled: 'Canceled',
++  gone: 'Deleted',
++};
++
++let downloadTimer = 0;
++
++export async function downloads() {
++  const list = make('div');
++  const run = (id, what) => {
++    chrome.send('phoneDownload', [id, what]);
++    setTimeout(update, 200);
++  };
++  const actions = ({id, name, state, url}) => {
++    const all = {
++      open: {icon: 'folder-open', title: 'Open'},
++      pause: {icon: 'lock', title: 'Pause'},
++      resume: {icon: 'download', title: 'Continue'},
++      cancel: {icon: 'x', title: 'Cancel'},
++      keep: {icon: 'check', title: 'Keep It Anyway'},
++      remove: {icon: 'eraser', title: 'Remove From the List'},
++      delete: {icon: 'trash', title: 'Delete the File'},
++    };
++    const possible = {
++      running: ['cancel'],
++      paused: ['resume', 'cancel'],
++      dangerous: ['keep', 'remove'],
++      interrupted: ['resume', 'remove'],
++      complete: ['open', 'remove', 'delete'],
++    };
++    const again = {
++      icon: 'refresh',
++      title: 'Download Again',
++      onclick: () => open(url),
++    };
++    return [
++      ...(possible[state] ?? ['remove']).map(what => ({
++                                               ...all[what],
++                                               onclick: () => run(id, what),
++                                             })),
++      ...(['failed', 'canceled', 'gone'].includes(state) ? [again] : []),
++    ];
++  };
++  const entry = download => {
++    const {id, name, state, received, total, time} = download;
++    const size = state !== 'running' ? sizeText(Math.max(received, total)) :
++        total > 0 ? `${sizeText(received)} of ${sizeText(total)}` :
++                    sizeText(received);
++    const about = STATES[state] ?? `${size}, ${dayText(time)}`;
++    const element = row({
++      icon: 'file',
++      title: name || 'Download',
++      about,
++      single: true,
++      onclick: state === 'complete' ? () => run(id, 'open') :
++                                      () => menu(name, actions(download)),
++      end: more(
++          'dots-vertical', `More for ${name}`,
++          () => menu(name, actions(download))),
++    });
++    if (state === 'running' && total > 0) {
++      const bar = make('i');
++      bar.style.width = `${100 * received / total}%`;
++      element.querySelector('div').append(make('div', {className: 'bar'}, bar));
++    }
++    return element;
++  };
++  const update = async () => {
++    const all = (await ask('phoneDownloads')).sort((a, b) => b.time - a.time);
++    const days = Map.groupBy(all, ({time}) => dayName(time));
++    list.replaceChildren(
++        ...[...days].flatMap(
++            ([day, those]) => [heading(day), card(...those.map(entry))]),
++        ...(all.length > 0 ? [] : [
++          nothing(
++              'download', 'No Downloads',
++              'The files you download are listed here.'),
++        ]));
++    // ponytail: asked again each second while something runs.
++    clearTimeout(downloadTimer);
++    if (all.some(({state}) => state === 'running')) {
++      downloadTimer = setTimeout(update, 1000);
++    }
++  };
++  await update();
++  return {title: 'Downloads', content: [list]};
++}
++
++// The bookmarks.
++
++// Chromium's folders: the bar, which a phone does not have, and the others.
++const ROOT = '0';
++const BAR = '1';
++
++async function editBookmark(id) {
++  const [old] = await chrome.bookmarks.get(id);
++  const fields = [
++    {name: 'title', title: 'Name', value: old.title, required: true},
++    ...(old.url ? [{
++      name: 'url',
++      title: 'Address',
++      type: 'url',
++      value: old.url,
++      required: true,
++    }] :
++                  []),
++  ];
++  return {
++    title: old.url ? 'Edit Bookmark' : 'Edit Folder',
++    up: '/',
++    content: [form(
++        fields, 'Save',
++        async values => {
++          await chrome.bookmarks.update(id, values);
++          history.back();
++        })],
++  };
++}
++
++async function newFolder(parentId) {
++  return {
++    title: 'New Folder',
++    up: '/',
++    content: [form(
++        [{name: 'title', title: 'Name', required: true}], 'Save',
++        async ({title}) => {
++          await chrome.bookmarks.create({parentId, title});
++          history.back();
++        })],
++  };
++}
++
++/** All folders, for moving: {value, title} */
++async function folderChoices(id) {
++  const [root] = await chrome.bookmarks.getTree();
++  const choices = [{value: BAR, title: 'Bookmarks'}];
++  const add = ({children}) => {
++    for (const child of children ?? []) {
++      if (!child.url && child.id !== id) {
++        if (child.id !== BAR) {
++          choices.push({value: child.id, title: child.title});
++        }
++        add(child);
++      }
++    }
++  };
++  add(root);
++  return choices;
++}
++
++export async function bookmarks(url) {
++  const api = chrome.bookmarks;
++  const id = url.searchParams.get('id') ?? BAR;
++  if (url.pathname === '/edit') {
++    return editBookmark(id);
++  }
++  if (url.pathname === '/new') {
++    return newFolder(id);
++  }
++  const isTop = id === BAR || id === ROOT;
++  const folder = isTop ? undefined : (await api.get(id))[0];
++  const inside = await api.getChildren(isTop ? BAR : id);
++  // "Other Bookmarks" and the like, if there is something in them.
++  const others = !isTop ?
++      [] :
++      (await api.getTree())[0].children.filter(
++          child => child.id !== BAR && child.children?.length > 0);
++
++  const list = make('div');
++  const remove = ({id, title, url: address}) => {
++    if (address) {
++      api.remove(id).then(refresh);
++      toast('Bookmark Deleted');
++    } else {
++      confirm(
++          'Delete This Folder?', `"${title}" and all bookmarks in it.`,
++          'Delete', () => api.removeTree(id).then(refresh));
++    }
++  };
++  const move = async ({id, parentId}) => pick({
++    title: 'Move To',
++    options: await folderChoices(id),
++    value: parentId,
++    change: to => api.move(id, {parentId: to}).then(refresh),
++  });
++  const actions = node =>
++      [...(node.url ? [{
++         icon: 'plus',
++         title: 'Open in a New Tab',
++         onclick: () => window.open(node.url),
++       }] :
++                      []),
++       {
++         icon: 'pencil',
++         title: 'Edit',
++         onclick: () => go(`/edit?id=${node.id}`),
++       },
++       {icon: 'folder', title: 'Move To', onclick: () => move(node)},
++       {icon: 'trash', title: 'Delete', onclick: () => remove(node)},
++  ];
++  const entry = node => row({
++    ...(node.url ? {image: node.url} : {icon: 'folder'}),
++    title: node.title || node.url,
++    about: node.url && (new URL(node.url).host || node.url),
++    single: true,
++    onclick: () => node.url ? open(node.url) : go(`/?id=${node.id}`),
++    end: others.includes(node) ?
++        undefined :
++        more(
++            'dots-vertical', `More for ${node.title}`,
++            () => menu(node.title || node.url, actions(node))),
++  });
++  const draw = nodes => list.replaceChildren(
++      nodes.length > 0 ? card(...nodes.map(entry)) :
++                         nothing(
++                             'bookmark', 'No Bookmarks',
++                             'Add a website with the star in the menu.'));
++  const start = [...inside, ...others];
++  draw(start);
++  return {
++    title: folder?.title ?? 'Bookmarks',
++    up: isTop ? undefined : '/',
++    content: [
++      field(
++          'Search Bookmarks',
++          async words => draw(words ? await api.search(words) : start)),
++      list,
++      button('New Folder', () => go(`/new?id=${isTop ? BAR : id}`), 'button'),
++    ],
++  };
++}
++
++// The passwords.
++
++const DEVICE = 'DEVICE';
++
++async function passwordList() {
++  const all = await chrome.passwordsPrivate.getSavedPasswordList();
++  const list = make('div');
++  const entry = ({id, username, affiliatedDomains}) => row({
++    image: affiliatedDomains[0].url,
++    title: affiliatedDomains[0].name,
++    about: username || 'No User Name',
++    single: true,
++    go: true,
++    onclick: () => go(`/passwords/edit?id=${id}`),
++  });
++  const draw = words => {
++    const found = all.filter(
++        ({username, affiliatedDomains: [{name}]}) =>
++            `${name} ${username}`.toLowerCase().includes(words.toLowerCase()));
++    list.replaceChildren(
++        found.length > 0 ? card(...found.map(entry)) :
++                           nothing(
++                               'key', words ? 'Nothing Found' : 'No Passwords',
++                               'The ones you save are listed here.'));
++  };
++  draw('');
++  return {
++    title: 'Passwords',
++    up: 'chrome://settings/',
++    content: [
++      card(
++          prefToggle('credentials_enable_service', {
++            title: 'Offer to Save Passwords',
++          }),
++          prefToggle('credentials_enable_autosignin', {
++            title: 'Sign In by Itself',
++            about: 'Where a password is saved',
++          })),
++      heading('Saved'),
++      ...(all.length > 0 ? [field('Search Passwords', draw)] : []),
++      list,
++      button('Add Password', () => go('/passwords/edit')),
++    ],
++  };
++}
++
++async function password(id) {
++  const api = chrome.passwordsPrivate;
++  const old = id === undefined ? undefined :
++                                 (await api.requestCredentialsDetails([id]))[0];
++  const fields = [
++    ...(old ? [] : [{
++      name: 'url',
++      title: 'Website',
++      type: 'url',
++      hint: 'https://',
++      value: 'https://',
++      required: true,
++    }]),
++    {name: 'username', title: 'User Name', value: old?.username},
++    {
++      name: 'password',
++      title: 'Password',
++      type: 'password',
++      value: old?.password,
++      required: true,
++    },
++    {name: 'note', title: 'Note', value: old?.note},
++  ];
++  const save = async values => {
++    try {
++      await (
++          old ? api.changeCredential({...old, ...values}) :
++                api.addPassword({...values, useAccountStore: false}));
++      history.back();
++    } catch {
++      toast('This Could Not Be Saved');
++    }
++  };
++  const main = form(fields, 'Save', save);
++  const input = main.elements.namedItem('password');
++  const show = row({
++    icon: 'eye',
++    title: 'Show Password',
++    onclick() {
++      const hidden = input.type === 'password';
++      input.type = hidden ? 'text' : 'password';
++      show.querySelector('b').textContent =
++          hidden ? 'Hide Password' : 'Show Password';
++    },
++  });
++  const copy = (title, text) => row({
++    icon: 'copy',
++    title,
++    async onclick() {
++      await navigator.clipboard.writeText(text);
++      toast('Copied');
++    },
++  });
++  return {
++    title: old?.affiliatedDomains[0].name ?? 'Add Password',
++    up: '/passwords',
++    content: [
++      card(
++          show,
++          ...(old ?
++                  [
++                    copy('Copy User Name', old.username),
++                    copy('Copy Password', old.password),
++                  ] :
++                  [])),
++      main,
++      ...(old ?
++              [button(
++                  'Delete',
++                  () => confirm(
++                      'Delete This Password?',
++                      'You can no longer sign in with it from here.', 'Delete',
++                      () => {
++                        api.removeCredential(old.id, old.storedIn ?? DEVICE);
++                        history.back();
++                      }),
++                  'button')] :
++              []),
++    ],
++  };
++}
++
++export function passwords(url) {
++  const id = url.searchParams.get('id');
++  return url.pathname === '/passwords/edit' ?
++      password(id === null ? undefined : Number(id)) :
++      passwordList();
++}
+diff --git a/chrome/browser/resources/phone/pages.css b/chrome/browser/resources/phone/pages.css
+new file mode 100644
+index 0000000..0c35053
+--- /dev/null
++++ b/chrome/browser/resources/phone/pages.css
+@@ -0,0 +1,102 @@
++/* Copyright 2026 The Helium Jolla Authors
++ * Use of this source code is governed by a GPL-3.0 license that can be
++ * found in the LICENSE file. */
++
++/* As the pages of the phone's own settings: 18 to a card, 18 in it, rows of 48
++ * or more. The browser sends the colors of the phone's theme, see pages.js. */
++:root {
++  --page: #16161E;
++  --bar: #1F202D;
++  --pill: #32374F;
++  --on: #D5DCFA;
++  --sub: #A7AED2;
++  --accent: #7AA2F7;
++  --on-accent: #16161E;
++  --line: color-mix(in srgb, var(--on) 12%, var(--pill));
++  --down: color-mix(in srgb, var(--on) 12%, var(--pill));
++  --ease: cubic-bezier(.2, .8, .2, 1);
++}
++
++* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
++[hidden] { display: none !important; }
++html { background: var(--page); scrollbar-width: none; }
++body { color: var(--on); font: 500 17px/1.38 system-ui, sans-serif; user-select: none; padding: 0 18px 32px; overflow-wrap: anywhere; }
++button, input { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; }
++button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
++a { color: inherit; text-decoration: none; }
++svg { width: 24px; height: 24px; flex: none; fill: none; stroke: currentColor;
++      stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
++
++header { padding-top: 24px; }
++#back { width: 48px; height: 48px; margin: -16px 0 0 -8px; display: grid; place-items: center; }
++#back svg { padding: 6px; width: 36px; height: 36px; border-radius: 18px; background: var(--pill); color: var(--accent); }
++h1 { font-size: 28px; font-weight: 700; line-height: 1.2; letter-spacing: -.02em; margin-bottom: 12px; }
++h2 { font-size: 15px; font-weight: 600; color: var(--sub); margin: 24px 18px 8px; }
++p { font-size: 14px; color: var(--sub); margin: 8px 18px 0; user-select: text; }
++
++/* Cards and their rows */
++.card { background: var(--pill); border-radius: 16px; overflow: hidden; }
++.card + .card, .card + form, form + .card { margin-top: 12px; }
++.row { position: relative; width: 100%; min-height: 48px; padding: 12px 18px; display: flex; align-items: center; gap: 12px; }
++button.row:active, a.row:active { background: var(--down); }
++.row + .row::before { content: ""; position: absolute; top: 0; right: 0; left: 18px; height: 1px; background: var(--line); }
++.row:has(> svg:first-child, > img) + .row:has(> svg:first-child, > img)::before { left: 54px; }
++.row > svg:first-child { color: var(--sub); }
++.row > img { width: 24px; height: 24px; padding: 2px; border-radius: 6px; flex: none; }
++.row > div { flex: 1; min-width: 0; }
++.row b { display: block; font-weight: 500; }
++.row small { display: block; font-size: 14px; color: var(--sub); margin-top: 4px; }
++.row.single b, .row.single small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
++.value { color: var(--sub); max-width: 45%; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
++.go { color: var(--sub); width: 20px; height: 20px; margin-right: -4px; }
++.row:disabled { opacity: .45; }
++.bad { color: color-mix(in srgb, #F2506B 75%, var(--on)); }
++.row.bad > svg:first-child { color: inherit; }
++[role=switch]::after { content: ""; width: 48px; height: 28px; border-radius: 14px; flex: none; transition: background-position .15s;
++  background: radial-gradient(circle at 14px, #fff 11px, #fff0 11.5px) color-mix(in srgb, var(--on) 30%, var(--pill)); }
++[role=switch][aria-checked=true]::after { background: radial-gradient(circle at 34px, #fff 11px, #fff0 11.5px) var(--accent); }
++[role=radio]::after { content: ""; width: 24px; height: 24px; border-radius: 12px; flex: none; border: 2px solid var(--sub); }
++[role=radio][aria-checked=true]::after { border: 7px solid var(--accent); background: var(--on-accent); }
++/* A button of its own at the end of a row */
++.more { width: 48px; height: 48px; margin: -12px -14px -12px -4px; display: grid; place-items: center; color: var(--sub); flex: none; }
++.more:active { color: var(--on); }
++.more svg { width: 22px; height: 22px; }
++.bar { height: 4px; border-radius: 2px; background: var(--line); margin-top: 8px; overflow: hidden; }
++.bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
++
++.none { text-align: center; color: var(--sub); padding: 64px 24px; }
++.none svg { width: 48px; height: 48px; stroke-width: 1.5; margin-bottom: 12px; }
++.none b { display: block; color: var(--on); font-size: 19px; }
++
++.button { display: block; width: 100%; min-height: 48px; padding: 0 24px; border-radius: 24px; text-align: center; font-weight: 600; background: var(--pill); }
++.button.main { background: var(--accent); color: var(--on-accent); }
++.button:disabled { opacity: .45; }
++main > .button, form > .button { margin-top: 24px; }
++
++.field { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 18px; margin-bottom: 12px; border-radius: 24px; background: var(--pill); color: var(--sub); }
++.field:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
++.field input { flex: 1; min-width: 0; height: 48px; color: var(--on); outline: 0; user-select: text; }
++input::placeholder { color: var(--sub); }
++input::-webkit-search-cancel-button { display: none; }
++label.row { display: block; padding: 8px 18px; }
++label.row small { margin: 0; }
++label.row input { width: 100%; height: 28px; outline: 0; user-select: text; }
++label.row:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
++
++/* From the bottom: choices, what can be done with a row, questions */
++dialog.sheet { position: fixed; inset: auto 0 0; width: 100%; max-width: none; max-height: 85%; border: 0; padding: 10px 12px 16px; overflow-y: auto; scrollbar-width: none;
++  background: var(--bar); color: var(--on); border-radius: 24px 24px 0 0; animation: rise .22s var(--ease); --pill: var(--bar); }
++.sheet::backdrop { background: #0009; }
++.sheet::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line); margin: 0 auto 14px; }
++@keyframes rise { from { transform: translateY(100%); } }
++.sheet h3 { font-size: 20px; font-weight: 650; margin: 0 14px 8px; }
++.sheet p { margin: 0 14px 16px; font-size: 15px; }
++.sheet .row { padding: 12px 14px; border-radius: 12px; }
++.sheet .row::before { display: none; }
++.sheet .buttons { display: flex; gap: 12px; padding: 0 4px; }
++.sheet .button:not(.main) { background: var(--down); }
++
++#toast { position: fixed; left: 18px; right: 18px; bottom: 18px; min-height: 48px; padding: 12px 20px; border-radius: 24px; text-align: center;
++  background: var(--on); color: var(--page); font-size: 15px; font-weight: 600; animation: rise .22s var(--ease); }
++
++@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+diff --git a/chrome/browser/resources/phone/pages.html b/chrome/browser/resources/phone/pages.html
+new file mode 100644
+index 0000000..70ad7f9
+--- /dev/null
++++ b/chrome/browser/resources/phone/pages.html
+@@ -0,0 +1,69 @@
++<!doctype html>
++<!-- Copyright 2026 The Helium Jolla Authors
++     Use of this source code is governed by a GPL-3.0 license that can be
++     found in the LICENSE file. -->
++<html lang="en">
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width">
++<title>Settings</title>
++<link rel="stylesheet" href="/phone/pages.css">
++<!-- Tabler Icons, MIT License, Copyright (c) 2020-2026 Paweł Kuna -->
++<svg hidden>
++  <symbol id="i-search" viewBox="0 0 24 24"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" /><path d="M21 21l-6 -6" /></symbol>
++  <symbol id="i-world" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" /><path d="M3.6 9h16.8" /><path d="M3.6 15h16.8" /><path d="M11.5 3a17 17 0 0 0 0 18" /><path d="M12.5 3a17 17 0 0 1 0 18" /></symbol>
++  <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M11.46 20.846a12 12 0 0 1 -7.96 -14.846a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3a12 12 0 0 1 -.09 7.06" /><path d="M15 19l2 2l4 -4" /></symbol>
++  <symbol id="i-shield-lock" viewBox="0 0 24 24"><path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3" /><path d="M11 11a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M12 12l0 2.5" /></symbol>
++  <symbol id="i-lock" viewBox="0 0 24 24"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6" /><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0" /><path d="M8 11v-4a4 4 0 1 1 8 0v4" /></symbol>
++  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7l16 0" /><path d="M10 11l0 6" /><path d="M14 11l0 6" /><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12" /><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3" /></symbol>
++  <symbol id="i-key" viewBox="0 0 24 24"><path d="M16.555 3.843l3.602 3.602a2.877 2.877 0 0 1 0 4.069l-2.643 2.643a2.877 2.877 0 0 1 -4.069 0l-.301 -.301l-6.558 6.558a2 2 0 0 1 -1.239 .578l-.175 .008h-1.172a1 1 0 0 1 -.993 -.883l-.007 -.117v-1.172a2 2 0 0 1 .467 -1.284l.119 -.13l.414 -.414h2v-2h2v-2l2.144 -2.144l-.301 -.301a2.877 2.877 0 0 1 0 -4.069l2.643 -2.643a2.877 2.877 0 0 1 4.069 0" /><path d="M15 9h.01" /></symbol>
++  <symbol id="i-map-pin" viewBox="0 0 24 24"><path d="M9 11a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /><path d="M17.657 16.657l-4.243 4.243a2 2 0 0 1 -2.827 0l-4.244 -4.243a8 8 0 1 1 11.314 0" /></symbol>
++  <symbol id="i-credit-card" viewBox="0 0 24 24"><path d="M3 8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3l0 -8" /><path d="M3 10l18 0" /><path d="M7 15l.01 0" /><path d="M11 15l2 0" /></symbol>
++  <symbol id="i-text-size" viewBox="0 0 24 24"><path d="M3 7v-2h13v2" /><path d="M10 5v14" /><path d="M12 19h-4" /><path d="M15 13v-1h6v1" /><path d="M18 12v7" /><path d="M17 19h2" /></symbol>
++  <symbol id="i-language" viewBox="0 0 24 24"><path d="M9 6.371c0 4.418 -2.239 6.629 -5 6.629" /><path d="M4 6.371h7" /><path d="M5 9c0 2.144 2.252 3.908 6 4" /><path d="M12 20l4 -9l4 9" /><path d="M19.1 18h-6.2" /><path d="M6.694 3l.793 .582" /></symbol>
++  <symbol id="i-download" viewBox="0 0 24 24"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" /></symbol>
++  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" /><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" /></symbol>
++  <symbol id="i-info-circle" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" /><path d="M12 9h.01" /><path d="M11 12h1v4h1" /></symbol>
++  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M5 7h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2" /><path d="M9 13a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /></symbol>
++  <symbol id="i-microphone" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5" /><path d="M5 10a7 7 0 0 0 14 0" /><path d="M8 21l8 0" /><path d="M12 17l0 4" /></symbol>
++  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6" /><path d="M9 17v1a3 3 0 0 0 6 0v-1" /></symbol>
++  <symbol id="i-app-window" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10" /><path d="M6 8h.01" /><path d="M9 8h.01" /></symbol>
++  <symbol id="i-code" viewBox="0 0 24 24"><path d="M7 8l-4 4l4 4" /><path d="M17 8l4 4l-4 4" /><path d="M14 4l-4 16" /></symbol>
++  <symbol id="i-image" viewBox="0 0 24 24"><path d="M15 8h.01" /><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12" /><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5" /><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" /></symbol>
++  <symbol id="i-files" viewBox="0 0 24 24"><path d="M15 3v4a1 1 0 0 0 1 1h4" /><path d="M18 17h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h4l5 5v7a2 2 0 0 1 -2 2" /><path d="M16 17v2a2 2 0 0 1 -2 2h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h2" /></symbol>
++  <symbol id="i-cookie" viewBox="0 0 24 24"><path d="M8 13v.01" /><path d="M12 17v.01" /><path d="M12 12v.01" /><path d="M16 14v.01" /><path d="M11 8v.01" /><path d="M13.148 3.476l2.667 1.104a4 4 0 0 0 4.656 6.14l.053 .132a3 3 0 0 1 0 2.296q -.745 1.18 -1.024 1.852q -.283 .684 -.66 2.216a3 3 0 0 1 -1.624 1.623q -1.572 .394 -2.216 .661q -.712 .295 -1.852 1.024a3 3 0 0 1 -2.296 0q -1.203 -.754 -1.852 -1.024q -.707 -.292 -2.216 -.66a3 3 0 0 1 -1.623 -1.624q -.397 -1.577 -.661 -2.216q -.298 -.718 -1.024 -1.852a3 3 0 0 1 0 -2.296q .719 -1.116 1.024 -1.852q .257 -.62 .66 -2.216a3 3 0 0 1 1.624 -1.623q 1.547 -.384 2.216 -.661q .687 -.285 1.852 -1.024a3 3 0 0 1 2.296 0" /></symbol>
++  <symbol id="i-history" viewBox="0 0 24 24"><path d="M12 8l0 4l2 2" /><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5" /></symbol>
++  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4" /></symbol>
++  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2" /></symbol>
++  <symbol id="i-dots-vertical" viewBox="0 0 24 24"><path d="M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M11 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M11 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /></symbol>
++  <symbol id="i-copy" viewBox="0 0 24 24"><path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666" /><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1" /></symbol>
++  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" /></symbol>
++  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828" /><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87" /><path d="M3 3l18 18" /></symbol>
++  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" /><path d="M13.5 6.5l4 4" /></symbol>
++  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5l0 14" /><path d="M5 12l14 0" /></symbol>
++  <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6l6 6" /></symbol>
++  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6l-6 6" /></symbol>
++  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6l6 -6" /></symbol>
++  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5l10 -10" /></symbol>
++  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6l-12 12" /><path d="M6 6l12 12" /></symbol>
++  <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M5 19l2.757 -7.351a1 1 0 0 1 .936 -.649h12.307a1 1 0 0 1 .986 1.164l-.996 5.211a2 2 0 0 1 -1.964 1.625h-14.026a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2" /></symbol>
++  <symbol id="i-clipboard" viewBox="0 0 24 24"><path d="M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2" /><path d="M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2" /></symbol>
++  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /></symbol>
++  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8" /><path d="M17.7 5a9 9 0 0 1 0 14" /><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5" /></symbol>
++  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" /></symbol>
++  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 5l0 14" /><path d="M18 11l-6 -6" /><path d="M6 11l6 -6" /></symbol>
++  <symbol id="i-file-text" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /><path d="M9 9l1 0" /><path d="M9 13l6 0" /><path d="M9 17l6 0" /></symbol>
++  <symbol id="i-zoom-in" viewBox="0 0 24 24"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" /><path d="M7 10l6 0" /><path d="M10 7l0 6" /><path d="M21 21l-6 -6" /></symbol>
++  <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M19 20h-10.5l-4.21 -4.3a1 1 0 0 1 0 -1.41l10 -10a1 1 0 0 1 1.41 0l5 5a1 1 0 0 1 0 1.41l-9.2 9.3" /><path d="M18 13.3l-6.3 -6.3" /></symbol>
++  <symbol id="i-home" viewBox="0 0 24 24"><path d="M5 12l-2 0l9 -9l9 9l-2 0" /><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-7" /><path d="M9 21v-6a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v6" /></symbol>
++</svg>
++
++<header>
++  <button id="back" aria-label="Back" hidden><svg aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
++  <h1></h1>
++</header>
++<main></main>
++<dialog class="sheet" aria-labelledby="sheetTitle"></dialog>
++<div id="toast" role="status" hidden></div>
++
++<script type="module" src="/phone/pages.js"></script>
++</html>
+diff --git a/chrome/browser/resources/phone/pages.js b/chrome/browser/resources/phone/pages.js
+new file mode 100644
+index 0000000..6172302
+--- /dev/null
++++ b/chrome/browser/resources/phone/pages.js
+@@ -0,0 +1,61 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++/**
++ * The pages for the settings, the history, the downloads, the bookmarks and the
++ * passwords. They are at Chromium's addresses and speak to what Chromium has
++ * there, see phone_pages.h.
++ *
++ * Each page is a function that gets its address and returns {title, up,
++ * content}: `up` is the page above it, `content` a list of elements.
++ */
++
++import {ask, back, listen, loadPrefs, refresh, setShow} from './frame.js';
++import {bookmarks, downloads, historyPage, passwords} from './lists.js';
++import {settings} from './settings.js';
++import {get} from './util.js';
++
++const HOSTS = {
++  settings,
++  bookmarks,
++  downloads,
++  history: historyPage,
++  'password-manager': passwords,
++};
++
++/** The last one that was asked for: an older one may be ready later. */
++let wanted = 0;
++
++async function show(y) {
++  const mine = ++wanted;
++  const url = new URL(location.href);
++  const {title, up, content} = await HOSTS[url.host](url);
++  if (mine !== wanted) {
++    return;
++  }
++  document.title = title;
++  get('h1', HTMLElement).textContent = title;
++  const button = get('#back', HTMLElement);
++  button.hidden = !up;
++  button.onclick = () => back(up);
++  get('main', HTMLElement).replaceChildren(...content.flat());
++  scrollTo(0, y);
++}
++
++function paint(colors) {
++  for (const [name, color] of Object.entries(colors)) {
++    document.documentElement.style.setProperty(`--${name}`, color);
++  }
++}
++
++history.scrollRestoration = 'manual';
++setShow(show);
++listen('phone-colors', paint);
++addEventListener('popstate', event => show(event.state?.y ?? 0));
++
++paint((await ask('phonePage')).colors);
++if (chrome.settingsPrivate) {
++  await loadPrefs(refresh);
++}
++await show(history.state?.y ?? 0);
+diff --git a/chrome/browser/resources/phone/phone.css b/chrome/browser/resources/phone/phone.css
+index 4227536..4208686 100644
+--- a/chrome/browser/resources/phone/phone.css
++++ b/chrome/browser/resources/phone/phone.css
+@@ -28,12 +28,12 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+       stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+ 
+ /* All tabs */
+-#tabs { position: absolute; inset: 0; background: var(--page); display: flex; flex-direction: column; }
+-#kinds { margin: var(--safe) auto 0; display: flex; background: var(--bar); border-radius: 24px; padding: 4px; }
+-#kinds button { height: 40px; padding: 0 18px; border-radius: 20px; font-size: 14px; font-weight: 600;
++#tabs, #files { position: absolute; inset: 0; background: var(--page); display: flex; flex-direction: column; }
++.kinds { margin: var(--safe) auto 0; display: flex; background: var(--bar); border-radius: 24px; padding: 4px; }
++.kinds button { height: 40px; padding: 0 18px; border-radius: 20px; font-size: 14px; font-weight: 600;
+                 color: var(--sub); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+-#kinds [aria-selected=true] { background: var(--accent); color: var(--on-accent); }
+-#kinds svg { width: 18px; height: 18px; }
++.kinds [aria-selected=true] { background: var(--accent); color: var(--on-accent); }
++.kinds svg { width: 18px; height: 18px; }
+ #grid { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; margin-top: 8px; padding: 8px 14px 86px;
+         display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-content: start; }
+ .tab { position: relative; height: 236px; border-radius: 20px; background: var(--bar); overflow: hidden; touch-action: pan-y; }
+@@ -48,14 +48,14 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+ /* The cross is as far from the edge as the icon on the other side. */
+ .tab .close { position: absolute; right: 0; top: 0; width: 44px; height: 44px; padding-left: 10px; display: grid; place-items: center; }
+ .tab .close svg { width: 16px; height: 16px; }
+-#empty { position: absolute; left: 30px; right: 30px; top: 40%; text-align: center; color: var(--sub); font-size: 15px; }
+-#empty b { display: block; color: var(--on); font-size: 19px; }
++.empty { position: absolute; left: 30px; right: 30px; top: 40%; text-align: center; color: var(--sub); font-size: 15px; }
++.empty b { display: block; color: var(--on); font-size: 19px; }
+ 
+-#foot { position: absolute; left: 14px; right: 14px; bottom: 14px; display: flex; justify-content: space-between; gap: 12px; pointer-events: none; }
+-#foot > * { pointer-events: auto; height: 56px; border-radius: 28px; box-shadow: 0 6px 24px #0006; }
+-#foot .round { width: 56px; background: var(--pill); display: grid; place-items: center; }
+-#foot .round:disabled { opacity: .4; }
+-#new { padding: 0 23px 0 20px; background: var(--accent); color: var(--on-accent); font-weight: 650;
++.foot { position: absolute; left: 14px; right: 14px; bottom: 14px; display: flex; justify-content: space-between; gap: 12px; pointer-events: none; }
++.foot > * { pointer-events: auto; height: 56px; border-radius: 28px; box-shadow: 0 6px 24px #0006; }
++.foot .round { width: 56px; background: var(--pill); display: grid; place-items: center; }
++.foot :disabled { opacity: .4; }
++.main { padding: 0 23px 0 20px; background: var(--accent); color: var(--on-accent); font-weight: 650;
+        display: flex; align-items: center; gap: 10px; }
+ #search { flex: 1; min-width: 0; background: var(--pill); display: flex; align-items: center; padding: 0 6px 0 18px; }
+ #search:focus-within { box-shadow: inset 0 0 0 2px var(--accent), 0 6px 24px #0006; }
+@@ -63,6 +63,35 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+ #search input::placeholder { color: var(--sub); }
+ #search button { width: 44px; height: 44px; display: grid; place-items: center; }
+ 
++/* The file chooser */
++#files header { display: flex; align-items: center; min-height: 48px; padding: 0 18px; margin-top: var(--safe); }
++.kinds:not([hidden]) + header { margin-top: 12px; }
++#files h1 { font-size: 24px; font-weight: 700; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
++#folderBack { width: 48px; height: 48px; margin-left: -14px; display: grid; place-items: center; flex: none; }
++#fileList { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; padding: 4px 18px 86px; }
++#fileList.photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; align-content: start; }
++.photo { position: relative; aspect-ratio: 1; border-radius: 12px; background: var(--bar); overflow: hidden;
++         display: grid; place-items: center; color: var(--sub); }
++.photo img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
++.photo span { position: absolute; left: 8px; right: 8px; bottom: 6px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
++.photo[aria-pressed=true] { outline: 3px solid var(--accent); outline-offset: -3px; }
++.photo[aria-pressed=true] img { opacity: .7; }
++.file { width: 100%; min-height: 60px; display: flex; align-items: center; gap: 14px; padding: 8px 14px; text-align: left; background: var(--bar); }
++.file:first-child { border-radius: 16px 16px 0 0; }
++.file:last-child { border-radius: 0 0 16px 16px; }
++.file:only-child { border-radius: 16px; }
++.file:active { background: var(--pill); }
++.file svg { color: var(--sub); }
++.file span { flex: 1; min-width: 0; }
++.file b, .file small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
++.file b { font-weight: 500; }
++.file small { color: var(--sub); font-size: 13px; }
++/* What is chosen, of several */
++[aria-pressed]:is(.photo, .file)::after { content: ""; width: 24px; height: 24px; border-radius: 12px; flex: none; border: 2px solid var(--sub); }
++.photo[aria-pressed]::after { position: absolute; right: 8px; top: 8px; border-color: #fff; background: #0005; }
++[aria-pressed=true]:is(.photo, .file)::after { border: 7px solid var(--accent); background: var(--on-accent); }
++#addFiles { padding: 0 24px; }
++
+ /* Menu and shield */
+ #dim { position: absolute; inset: 0; background: #0009; animation: dim .2s; }
+ @keyframes dim { from { opacity: 0; } }
+diff --git a/chrome/browser/resources/phone/phone.html b/chrome/browser/resources/phone/phone.html
+index 4c1cc09..1403291 100644
+--- a/chrome/browser/resources/phone/phone.html
++++ b/chrome/browser/resources/phone/phone.html
+@@ -30,23 +30,45 @@
+   <symbol id="i-shield-off" viewBox="0 0 24 24"><path d="M17.67 17.667a12 12 0 0 1 -5.67 3.333a12 12 0 0 1 -8.5 -15c.794 .036 1.583 -.006 2.357 -.124m3.128 -.926a11.997 11.997 0 0 0 3.015 -1.95a12 12 0 0 0 8.5 3a12 12 0 0 1 -1.116 9.376" /><path d="M3 3l18 18" /></symbol>
+   <symbol id="i-lock" viewBox="0 0 24 24"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6" /><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0" /><path d="M8 11v-4a4 4 0 1 1 8 0v4" /></symbol>
+   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7l16 0" /><path d="M10 11l0 6" /><path d="M14 11l0 6" /><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12" /><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3" /></symbol>
++  <symbol id="i-image" viewBox="0 0 24 24"><path d="M15 8h.01" /><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12" /><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5" /><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" /></symbol>
++  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2" /></symbol>
++  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /></symbol>
++  <symbol id="i-video" viewBox="0 0 24 24"><path d="M15 10l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -1.447 .894l-4.553 -2.276v-4" /><path d="M3 8a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8" /></symbol>
++  <symbol id="i-audio" viewBox="0 0 24 24"><path d="M3 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /><path d="M13 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /><path d="M9 17v-13h10v13" /><path d="M9 8h10" /></symbol>
++  <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6l6 6" /></symbol>
++  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6l-6 6" /></symbol>
++  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5l10 -10" /></symbol>
+ </svg>
+ 
+ <main id="tabs" aria-label="Tabs" hidden>
+-  <div id="kinds" role="tablist">
++  <div id="kinds" class="kinds" role="tablist">
+     <button id="normal" role="tab" aria-selected="true"><svg aria-hidden="true"><use href="#i-layout-grid"/></svg><span></span></button>
+     <button id="private" role="tab" aria-selected="false"><svg aria-hidden="true"><use href="#i-spy"/></svg>Private</button>
+   </div>
+   <div id="grid"></div>
+-  <div id="empty" hidden><b></b><span></span></div>
+-  <div id="foot">
++  <div id="empty" class="empty" hidden><b></b><span></span></div>
++  <div class="foot">
+     <button id="find" class="round" aria-label="Search Tabs"><svg aria-hidden="true"><use href="#i-search"/></svg></button>
+-    <button id="new"><svg aria-hidden="true"><use href="#i-plus"/></svg><span></span></button>
++    <button id="new" class="main"><svg aria-hidden="true"><use href="#i-plus"/></svg><span></span></button>
+     <button id="closeAll" class="round" aria-label="Close All Tabs"><svg aria-hidden="true"><use href="#i-trash"/></svg></button>
+     <label id="search" hidden><input type="text" aria-label="Search Tabs" placeholder="Search Tabs" spellcheck="false" autocomplete="off"><button id="endSearch" aria-label="End Search"><svg aria-hidden="true"><use href="#i-x"/></svg></button></label>
+   </div>
+ </main>
+ 
++<main id="files" aria-label="Choose a File" hidden>
++  <div id="sources" class="kinds" role="tablist">
++    <button id="photos" role="tab"><svg aria-hidden="true"><use href="#i-image"/></svg>Photos</button>
++    <button id="places" role="tab"><svg aria-hidden="true"><use href="#i-folder"/></svg>Files</button>
++  </div>
++  <header><button id="folderBack" aria-label="Back"><svg aria-hidden="true"><use href="#i-chevron-left"/></svg></button><h1 id="fileTitle"></h1></header>
++  <div id="fileList"></div>
++  <div id="noFiles" class="empty" hidden><b></b><span></span></div>
++  <div class="foot">
++    <button id="cancelFiles" class="round" aria-label="Cancel"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
++    <button id="addFiles" class="main"></button>
++  </div>
++</main>
++
+ <div id="dim" hidden></div>
+ 
+ <div id="menu" class="sheet" role="dialog" aria-label="Menu" hidden>
+diff --git a/chrome/browser/resources/phone/phone.js b/chrome/browser/resources/phone/phone.js
+index c8460dc..3efedec 100644
+--- a/chrome/browser/resources/phone/phone.js
++++ b/chrome/browser/resources/phone/phone.js
+@@ -8,7 +8,7 @@
+  * The sheets and the tab cards of the phone interface (chrome://phone). The
+  * browser lays this page over the website and tells it what to show:
+  *
+- *   phone.show(view, state)   view: 'tabs', 'menu' or 'shield'
++ *   phone.show(view, state)   view: 'tabs', 'menu', 'shield' or 'files'
+  *   phone.update(state)       something changed while it is shown
+  *   phone.picture(id, url)    the picture of a tab
+  *
+@@ -31,26 +31,16 @@
+  *            isWebsite: boolean, canGoForward: boolean, bookmarked: boolean,
+  *            desktopSite: boolean, secure: boolean, blocksAds: boolean,
+  *            blocked: string, colors: Object<string, string>,
+- *            privateColors: Object<string, string>}} State
++ *            privateColors: Object<string, string>,
++ *            files?: import('./files.js').Options}} State
+  */
+ 
++import {folderBack, showFolder, startFiles} from './files.js';
++import {get, send} from './util.js';
++
+ const UNDO_MS = 4000;
+ const SWIPE = 80;
+ 
+-/**
+- * @template {Element} T
+- * @param {string} selector
+- * @param {{new(): T}} type
+- * @return {T}
+- */
+-function get(selector, type) {
+-  const found = document.querySelector(selector);
+-  if (!(found instanceof type)) {
+-    throw new Error(selector);
+-  }
+-  return found;
+-}
+-
+ const grid = get('#grid', HTMLElement);
+ const search = get('#search', HTMLElement);
+ const query = get('#search input', HTMLInputElement);
+@@ -69,15 +59,6 @@ let undoTimer = 0;
+ /** @type {Map<number, string>} */
+ const pictures = new Map();
+ 
+-/**
+- * @param {string} name
+- * @param {unknown=} argument
+- */
+-function send(name, argument) {
+-  // @ts-ignore: only WebUI pages have it.
+-  chrome.send(name, argument === undefined ? [] : [argument]);
+-}
+-
+ /** @param {number} count */
+ function tabsText(count) {
+   return count === 1 ? '1 Tab' : `${count} Tabs`;
+@@ -274,7 +255,7 @@ function draw() {
+   for (const [name, color] of Object.entries(colors ?? {})) {
+     style.setProperty(`--${name}`, color);
+   }
+-  for (const name of ['tabs', 'menu', 'shield']) {
++  for (const name of ['tabs', 'menu', 'shield', 'files']) {
+     get(`#${name}`, HTMLElement).hidden = name !== view;
+   }
+   get('#dim', HTMLElement).hidden = view !== 'menu' && view !== 'shield';
+@@ -300,6 +281,7 @@ get('#new', HTMLElement).onclick = () => {
+   send('command', showsPrivate ? 'newPrivateTab' : 'newTab');
+ };
+ get('#dim', HTMLElement).onclick = hide;
++get('#cancelFiles', HTMLElement).onclick = hide;
+ get('#blockAds', HTMLElement).onclick = () => {
+   if (state) {
+     send('blockAds', !state.blocksAds);
+@@ -327,7 +309,7 @@ document.addEventListener('keydown', event => {
+   if (event.key === 'Escape') {
+     if (view === 'tabs' && !search.hidden) {
+       setSearching(false);
+-    } else {
++    } else if (view !== 'files' || !folderBack()) {
+       hide();
+     }
+   }
+@@ -348,7 +330,11 @@ Object.assign(window, {
+       setSearching(false);
+       draw();
+       grid.querySelector('.on')?.scrollIntoView({block: 'nearest'});
++      if (view === 'files' && newState.files) {
++        startFiles(newState.files);
++      }
+     },
++    folder: showFolder,
+     /** @param {State} newState */
+     update(newState) {
+       state = newState;
+diff --git a/chrome/browser/resources/phone/settings.js b/chrome/browser/resources/phone/settings.js
+new file mode 100644
+index 0000000..1724d9b
+--- /dev/null
++++ b/chrome/browser/resources/phone/settings.js
+@@ -0,0 +1,945 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++/**
++ * chrome://settings. Only what does something on a phone. Behind each row are
++ * Chromium's own settings, so they are the same as in its large page.
++ */
++
++import {ask, button, card, choices, confirm, field, form, go, heading, listen, menu, more, note, nothing, picker, pref, prefToggle, refresh, row, setPref, toast, toggle} from './frame.js';
++import {make, sizeText} from './util.js';
++
++const page = (title, content, up = '/') => ({title, up, content});
++
++async function main() {
++  const [engines, browser] = await Promise.all([
++    ask('getSearchEnginesList'),
++    ask('requestDefaultBrowserState'),
++  ]);
++  const engine = [...engines.defaults, ...engines.actives].find(e => e.default);
++  const to = (address, name, title, value) =>
++      row({icon: name, title, value, go: true, onclick: () => go(address)});
++  return {
++    title: 'Settings',
++    content: [
++      card(
++          to('/search', 'search', 'Search Engine', engine?.name ?? ''),
++          browser.isDefault ?
++              row({
++                icon: 'world',
++                title: 'Default Browser',
++                about: 'Links from other apps open here.',
++              }) :
++              row({
++                icon: 'world',
++                title: 'Make This the Default Browser',
++                about: 'Links from other apps open here then.',
++                off: !browser.canBeDefault,
++                onclick: () => chrome.send('setAsDefaultBrowser'),
++              }),
++          prefToggle(
++              'session.restore_on_startup', {
++                icon: 'rotate',
++                title: 'Keep Tabs',
++                about: 'The tabs of the last time are there again.',
++              },
++              {on: 1, off: 5})),
++      heading('Privacy'),
++      card(
++          to('/ads', 'shield-check', 'Ad Blocking'),
++          to('/privacy', 'shield-lock', 'Privacy and Security'),
++          to('/content', 'lock', 'Site Permissions'),
++          to('/clearBrowserData', 'trash', 'Clear Browsing Data')),
++      heading('Filled In for You'),
++      card(
++          to('chrome://password-manager/passwords', 'key', 'Passwords'),
++          to('/addresses', 'home', 'Addresses'),
++          to('/payments', 'credit-card', 'Payment Cards')),
++      heading('Websites'),
++      card(
++          to('/appearance', 'text-size', 'Text Size'),
++          to('/languages', 'language', 'Languages'),
++          to('/translate', 'world', 'Translation'),
++          to('/downloads', 'download', 'Downloads')),
++      heading('This Browser'),
++      card(
++          to('/services', 'refresh', 'Helium Services'),
++          to('/help', 'info-circle', 'About Helium')),
++    ],
++  };
++}
++listen('browser-default-state-changed', refresh);
++
++async function search() {
++  const {defaults, actives, others} = await ask('getSearchEnginesList');
++  const engines =
++      [...defaults, ...actives, ...others].filter(e => e.canBeDefault);
++  return page('Search Engine', [
++    choices({
++      options: engines.map(({id, name}) => ({value: id, title: name})),
++      value: engines.find(engine => engine.default)?.id,
++      // 1: chosen in the settings
++      change: id => chrome.send('setDefaultSearchEngine', [id, 1, null]),
++    }),
++    heading('Suggestions'),
++    card(
++        prefToggle('search.suggest_enabled', {
++          title: 'From the Search Engine',
++          about: 'It gets what you type in the address field.',
++        }),
++        prefToggle(
++            'helium.omnibox.autocomplete.history_enabled',
++            {title: 'From History'}),
++        prefToggle(
++            'helium.omnibox.autocomplete.bookmark_enabled',
++            {title: 'From Bookmarks'})),
++  ]);
++}
++
++async function ads() {
++  const {blocksAds} = await ask('phonePage');
++  return page('Ad Blocking', [
++    card(
++        toggle({
++          title: 'Block Ads and Trackers',
++          about: 'With uBlock Origin',
++          on: blocksAds,
++          change: on => chrome.send('phoneBlocker', [on]),
++        }),
++        prefToggle('helium.services.ublock_assets', {
++          title: 'Update Filter Lists',
++          about: 'Without this, the lists are as old as this browser.',
++          off: !pref('helium.services.enabled'),
++        })),
++    note(
++        'To allow ads on one website, tap the shield in the address field there.'),
++  ]);
++}
++
++const DNS_MODE = 'dns_over_https.mode';
++const DNS_SERVER = 'dns_over_https.templates';
++const HTTPS = 'generated.https_first_mode_enabled';
++
++async function privacy() {
++  const [dns, servers] = await Promise.all([
++    ask('getSecureDnsSetting'),
++    ask('getSecureDnsResolverList'),
++  ]);
++  return page('Privacy and Security', [
++    card(
++        prefToggle(
++            'generated.third_party_cookie_blocking_setting', {
++              title: 'Block Third-Party Cookies',
++              about: 'If this is off, only private tabs block them.',
++            },
++            {on: 0, off: 1}),
++        prefToggle('helium.noise.enabled', {
++          title: 'Fingerprinting Protection',
++          about: 'Makes it harder for websites to recognize this phone.',
++        }),
++        prefToggle('helium.global_privacy_control', {
++          title: 'Global Privacy Control',
++          about: 'Tells websites not to sell or share your data.',
++        }),
++        prefToggle('enable_do_not_track', {
++          title: 'Do Not Track',
++          about: 'Asks websites not to track you.',
++        })),
++    heading('Connections'),
++    card(
++        picker({
++          title: 'Warn If Not Secure',
++          about: 'Before a website opens without a secure connection',
++          options: [
++            {value: 0, title: 'Never'},
++            {
++              value: 3,
++              title: 'Public Websites',
++              about: 'Not for those in your own network',
++            },
++            {value: 2, title: 'Always'},
++          ],
++          value: pref(HTTPS),
++          change: value => setPref(HTTPS, value),
++        }),
++        picker({
++          title: 'Secure DNS',
++          about: 'Hides the names of the websites you open from the network.',
++          options: [
++            {value: 'off', title: 'Off'},
++            {
++              value: 'automatic',
++              title: 'Automatic',
++              about: 'Where the network offers it',
++            },
++            ...servers.map(({name, value}) => ({value, title: name})),
++          ],
++          value: dns.mode === 'secure' ? dns.config : dns.mode,
++          async change(value) {
++            const own = value !== 'off' && value !== 'automatic';
++            await setPref(DNS_SERVER, own ? value : '');
++            await setPref(DNS_MODE, own ? 'secure' : value);
++          },
++        })),
++  ]);
++}
++
++// Site permissions.
++
++const ASK = {
++  value: 'ask',
++  title: 'Ask',
++  about: 'Each website has to ask you first.',
++};
++const ALLOW = {
++  value: 'allow',
++  title: 'Allow',
++};
++const BLOCK = {
++  value: 'block',
++  title: 'Block',
++};
++
++const PERMISSIONS = [
++  {type: 'location', icon: 'map-pin', title: 'Location', yes: ASK},
++  {type: 'media-stream-camera', icon: 'camera', title: 'Camera', yes: ASK},
++  {type: 'media-stream-mic', icon: 'microphone', title: 'Microphone', yes: ASK},
++  {type: 'notifications', icon: 'bell', title: 'Notifications', yes: ASK},
++  {type: 'clipboard', icon: 'clipboard', title: 'Clipboard', yes: ASK},
++  {
++    type: 'multiple-automatic-downloads',
++    icon: 'download',
++    title: 'Several Downloads',
++    yes: ASK,
++  },
++  {type: 'popups', icon: 'app-window', title: 'Pop-Ups', yes: ALLOW},
++  {type: 'sound', icon: 'volume', title: 'Sound', yes: ALLOW},
++  {type: 'images', icon: 'image', title: 'Pictures', yes: ALLOW},
++  {type: 'javascript', icon: 'code', title: 'JavaScript', yes: ALLOW},
++  {type: 'sensors', icon: 'rotate', title: 'Motion Sensors', yes: ALLOW},
++];
++const NAMES = {
++  ask: 'Ask',
++  allow: 'Allow',
++  block: 'Block',
++  session_only: 'Until You Close It',
++};
++
++const getDefaults = () => Promise.all(
++    PERMISSIONS.map(({type}) => ask('getDefaultValueForContentType', type)));
++
++async function permissions() {
++  const defaults = await getDefaults();
++  return page('Site Permissions', [
++    card(row({
++      icon: 'world',
++      title: 'All Websites',
++      about: 'What they have saved and what they may do',
++      go: true,
++      onclick: () => go('/content/all'),
++    })),
++    heading('What Websites May Do'),
++    card(...PERMISSIONS.map(({type, icon, title}, i) => row({
++                              icon,
++                              title,
++                              value: NAMES[defaults[i].setting],
++                              go: true,
++                              onclick: () => go(`/content/${type}`),
++                            }))),
++  ]);
++}
++
++async function permission({type, title, yes}) {
++  const [{setting}, sites] = await Promise.all([
++    ask('getDefaultValueForContentType', type),
++    ask('getExceptionList', type),
++  ]);
++  const own = sites.filter(site => site.source === 'preference');
++  const set = (site, value) => {
++    const of = [site.origin, site.embeddingOrigin, type];
++    if (value === 'default') {
++      chrome.send('resetCategoryPermissionForPattern', [...of, site.incognito]);
++    } else {
++      chrome.send(
++          'setCategoryPermissionForPattern', [...of, value, site.incognito]);
++    }
++    setTimeout(refresh, 100);
++  };
++  const actions = site =>
++      [{title: 'Allow', icon: 'check', onclick: () => set(site, 'allow')},
++       {title: 'Block', icon: 'x', onclick: () => set(site, 'block')},
++       {
++         title: 'Remove This Setting',
++         icon: 'trash',
++         onclick: () => set(site, 'default'),
++       },
++  ];
++  const list = [
++    heading('Websites With Their Own Setting'),
++    card(...own.map(site => row({
++                      image: site.origin,
++                      title: site.displayName,
++                      value: NAMES[site.setting],
++                      single: true,
++                      go: true,
++                      onclick: () => menu(site.displayName, actions(site)),
++                    }))),
++  ];
++  return page(
++      title,
++      [
++        choices({
++          options: [yes, BLOCK],
++          value: setting,
++          change: value =>
++              chrome.send('setDefaultValueForContentType', [type, value]),
++        }),
++        ...(own.length > 0 ? list : []),
++      ],
++      '/content');
++}
++
++async function site(origin) {
++  const name = new URL(origin).host;
++  const [now, defaults] = await Promise.all([
++    ask('getOriginPermissions', origin, PERMISSIONS.map(p => p.type)),
++    getDefaults(),
++  ]);
++  const choice = ({type, icon, title, yes}, i) => {
++    const {setting, source} = now.find(p => p.type === type);
++    return picker({
++      icon,
++      title,
++      options: [
++        {
++          value: 'default',
++          title: NAMES[defaults[i].setting],
++          about: 'As for all websites',
++        },
++        ...(yes === ASK ? [{value: 'ask', title: 'Ask'}] : []),
++        ALLOW,
++        BLOCK,
++      ],
++      value: source === 'default' ? 'default' : setting,
++      change: value =>
++          chrome.send('setOriginPermissions', [origin, type, value]),
++    });
++  };
++  return page(
++      name,
++      [
++        card(...PERMISSIONS.map(choice)),
++        button(
++            'Delete Its Data',
++            () => confirm(
++                'Delete the Data of This Website?',
++                'You are signed out there, and what it has saved on this phone is gone.',
++                'Delete',
++                () => {
++                  chrome.send('clearUnpartitionedUsage', [origin]);
++                  toast('Data Deleted');
++                }),
++            'button'),
++      ],
++      '/content/all');
++}
++
++async function sites() {
++  const list = make('div');
++  let groups = await ask('getAllSites');
++  let words = '';
++  const size = group => group.origins.reduce((sum, {usage}) => sum + usage, 0);
++  const draw = () => {
++    const found = groups.filter(({displayName}) => displayName.includes(words))
++                      .sort((a, b) => size(b) - size(a));
++    list.replaceChildren(
++        found.length === 0 ?
++            nothing(
++                'world', 'No Websites',
++                'Those that save something on this phone are listed here.') :
++            card(...found.map(group => {
++              const {origin} = group.origins[0];
++              return row({
++                image: origin,
++                title: group.displayName,
++                value: size(group) > 0 ? sizeText(size(group)) : undefined,
++                single: true,
++                go: true,
++                onclick: () => go(
++                    `/content/siteDetails?site=${encodeURIComponent(origin)}`),
++              });
++            })));
++  };
++  // With the sizes, a little later.
++  listen('onStorageListFetched', fetched => {
++    groups = fetched;
++    draw();
++  });
++  draw();
++  return page(
++      'All Websites',
++      [
++        field(
++            'Search Websites',
++            now => {
++              words = now.toLowerCase();
++              draw();
++            }),
++        list,
++      ],
++      '/content');
++}
++
++// Clear browsing data.
++
++const DATA = [
++  {key: 'browsing_history', icon: 'history', title: 'History'},
++  {
++    key: 'cookies',
++    icon: 'cookie',
++    title: 'Cookies and Site Data',
++    about: 'Signs you out of most websites.',
++  },
++  {
++    key: 'cache',
++    icon: 'image',
++    title: 'Saved Pictures and Files',
++    about: 'Websites may open slower at first.',
++  },
++  {
++    key: 'download_history',
++    icon: 'download',
++    title: 'List of Downloads',
++    about: 'The files stay.',
++  },
++  {key: 'form_data', icon: 'pencil', title: 'What You Typed in Forms'},
++  {key: 'site_settings', icon: 'lock', title: 'Site Permissions'},
++];
++const PERIOD = 'browser.clear_data.time_period';
++const PERIODS = [
++  {value: 6, title: 'Last 15 Minutes'},
++  {value: 0, title: 'Last Hour'},
++  {value: 1, title: 'Last 24 Hours'},
++  {value: 2, title: 'Last 7 Days'},
++  {value: 3, title: 'Last 4 Weeks'},
++  {value: 4, title: 'All Time'},
++];
++
++async function clear() {
++  const full = key => `browser.clear_data.${key}`;
++  const wanted =
++      new Set(DATA.map(({key}) => full(key)).filter(key => pref(key)));
++  let period = pref(PERIOD);
++  const run = button('Clear', async () => {
++    run.disabled = true;
++    run.textContent = 'Clearing…';
++    await ask('clearBrowsingData', [...wanted], period);
++    run.textContent = 'Clear';
++    run.disabled = false;
++    toast('Browsing Data Cleared');
++  });
++  run.disabled = wanted.size === 0;
++  const choice = ({key, ...rest}) => toggle({
++    ...rest,
++    on: wanted.has(full(key)),
++    change(on) {
++      on ? wanted.add(full(key)) : wanted.delete(full(key));
++      setPref(full(key), on);
++      run.disabled = wanted.size === 0;
++    },
++  });
++  return page('Clear Browsing Data', [
++    card(picker({
++      title: 'From',
++      options: PERIODS,
++      value: period,
++      change(value) {
++        period = value;
++        setPref(PERIOD, value);
++      },
++    })),
++    card(...DATA.map(choice)),
++    card(row({
++      title: 'Clear by Itself',
++      about: 'Each time the browser is closed',
++      go: true,
++      onclick: () => go('/clearOnExit'),
++    })),
++    run,
++  ]);
++}
++
++async function clearOnExit() {
++  return page(
++      'Clear by Itself',
++      [
++        card(...DATA.filter(({key}) => key !== 'form_data')
++                 .map(
++                     ({key, icon, title}) => prefToggle(
++                         `browser.clear_data.${key}_on_exit`, {icon, title}))),
++        note('This happens each time the browser is closed.'),
++      ],
++      '/clearBrowserData');
++}
++
++// Addresses and cards.
++
++const COUNTRY = 'ADDRESS_HOME_COUNTRY';
++const ADDRESS = [
++  {name: 'NAME_FULL', title: 'Name', required: true},
++  {name: 'COMPANY_NAME', title: 'Company'},
++  {name: 'ADDRESS_HOME_STREET_ADDRESS', title: 'Street'},
++  {name: 'ADDRESS_HOME_ZIP', title: 'ZIP or Postal Code'},
++  {name: 'ADDRESS_HOME_CITY', title: 'City'},
++  {name: 'ADDRESS_HOME_STATE', title: 'State or Region'},
++  {name: 'PHONE_HOME_WHOLE_NUMBER', title: 'Phone', type: 'tel'},
++  {name: 'EMAIL_ADDRESS', title: 'Email', type: 'email'},
++];
++
++async function addresses() {
++  const all = await chrome.autofillPrivate.getAddressList();
++  const saved = ({guid, metadata}) => row({
++    title: metadata.summaryLabel,
++    about: metadata.summarySublabel?.replace(/^[, ]+/, ''),
++    single: true,
++    go: true,
++    onclick: () => go(`/addresses/edit?id=${guid}`),
++  });
++  return page('Addresses', [
++    card(prefToggle('autofill.profile_enabled', {
++      title: 'Save and Fill In Addresses',
++      about: 'Names, phone numbers and emails too',
++    })),
++    ...(all.length > 0 ? [heading('Saved'), card(...all.map(saved))] : []),
++    button('Add Address', () => go('/addresses/edit')),
++  ]);
++}
++
++/** Below a form: deletes what it edits. */
++const deletion = (question, text, run) =>
++    button('Delete', () => confirm(question, text, 'Delete', run), 'button');
++
++async function address(guid) {
++  const store = chrome.autofillPrivate;
++  const [all, countries] =
++      await Promise.all([store.getAddressList(), store.getCountryList(false)]);
++  const old = all.find(entry => entry.guid === guid);
++  const value = type => old?.fields.find(f => f.type === type)?.value ?? '';
++  let country = value(COUNTRY) || countries[0]?.countryCode;
++  return page(
++      old ? 'Edit Address' : 'Add Address',
++      [
++        card(picker({
++          title: 'Country',
++          options: countries.filter(c => c.name)
++                       .map(c => ({value: c.countryCode, title: c.name})),
++          value: country,
++          change(now) {
++            country = now;
++          },
++        })),
++        form(
++            ADDRESS.map(f => ({...f, value: value(f.name)})), 'Save',
++            async values => {
++              const news = {...values, [COUNTRY]: country};
++              // What this form does not have stays as it was.
++              const others =
++                  (old?.fields ?? []).filter(({type}) => !(type in news));
++              await store.saveAddress({
++                guid,
++                fields: [
++                  ...others,
++                  ...Object.entries(news).map(
++                      ([type, text]) => ({type, value: text})),
++                ],
++                languageCode: old?.languageCode,
++              });
++              history.back();
++            }),
++        ...(old ? [deletion(
++                      'Delete This Address?',
++                      'It is no longer filled in for you.',
++                      async () => {
++                        await store.removeAddress(guid);
++                        history.back();
++                      })] :
++                  []),
++      ],
++      '/addresses');
++}
++
++async function payments() {
++  const all = await chrome.autofillPrivate.getCreditCardList();
++  const saved = ({guid, metadata, expirationMonth, expirationYear}) => row({
++    icon: 'credit-card',
++    title: metadata.summaryLabel,
++    about: `Until ${expirationMonth}/${expirationYear}`,
++    single: true,
++    go: true,
++    onclick: () => go(`/payments/edit?id=${guid}`),
++  });
++  return page('Payment Cards', [
++    card(
++        prefToggle('autofill.credit_card_enabled', {
++          title: 'Save and Fill In Cards',
++          about: 'You are asked before a card is saved.',
++        }),
++        prefToggle('payments.can_make_payment_enabled', {
++          title: 'Tell Websites About Cards',
++          about: 'They can ask whether one is saved here.',
++        })),
++    ...(all.length > 0 ? [heading('Saved'), card(...all.map(saved))] : []),
++    button('Add Card', () => go('/payments/edit')),
++  ]);
++}
++
++async function payment(guid) {
++  const store = chrome.autofillPrivate;
++  const old = guid ? await store.getLocalCard(guid) : null;
++  const fields = [
++    {
++      name: 'cardNumber',
++      title: 'Card Number',
++      type: 'tel',
++      value: old?.cardNumber,
++      required: true,
++    },
++    {name: 'name', title: 'Name on the Card', value: old?.name},
++    {
++      name: 'until',
++      title: 'Valid Until',
++      hint: 'MM/YYYY',
++      value: old ? `${old.expirationMonth}/${old.expirationYear}` : '',
++      required: true,
++    },
++    {name: 'nickname', title: 'Your Name for It', value: old?.nickname},
++  ];
++  const save = async ({until, cardNumber, name, nickname}) => {
++    const date = /^(0?[1-9]|1[0-2])\D+(\d{2}|\d{4})$/.exec(until);
++    const digits = cardNumber.replace(/\D/g, '');
++    if (!date || digits.length < 12) {
++      toast(date ? 'This Is Not a Card Number' : 'Write the Date as MM/YYYY');
++      return;
++    }
++    await store.saveCreditCard({
++      guid,
++      cardNumber: digits,
++      name,
++      nickname,
++      expirationMonth: date[1].padStart(2, '0'),
++      expirationYear: date[2].padStart(4, '20'),
++    });
++    history.back();
++  };
++  return page(
++      old ? 'Edit Card' : 'Add Card',
++      [
++        form(fields, 'Save', save),
++        ...(old ? [deletion(
++                      'Delete This Card?', 'It is no longer filled in for you.',
++                      async () => {
++                        await store.removePaymentsEntity(guid);
++                        history.back();
++                      })] :
++                  []),
++      ],
++      '/payments');
++}
++
++// Text size.
++
++const ZOOMS = [.5, .75, .8, .9, 1, 1.1, 1.25, 1.5, 1.75, 2];
++const SIZES = [
++  {value: 12, title: 'Small'},
++  {value: 16, title: 'Normal'},
++  {value: 20, title: 'Large'},
++  {value: 24, title: 'Very Large'},
++];
++const FONT = 'webkit.webprefs.default_font_size';
++
++async function appearance() {
++  let zoom = await chrome.settingsPrivate.getDefaultZoom();
++  let size = pref(FONT);
++  const sample = make(
++      'div', {className: 'row'},
++      make('div', {}, 'This is how large the text of a website is.'));
++  const draw = () => {
++    sample.style.fontSize = `${size * zoom}px`;
++  };
++  draw();
++  return page('Text Size', [
++    card(sample),
++    card(
++        picker({
++          icon: 'text-size',
++          title: 'Text',
++          options: SIZES,
++          value: size,
++          change(now) {
++            size = now;
++            setPref(FONT, now);
++            draw();
++          },
++        }),
++        picker({
++          icon: 'zoom-in',
++          title: 'Whole Website',
++          options: ZOOMS.map(
++              value => ({value, title: `${Math.round(value * 100)}%`})),
++          value: ZOOMS.find(value => Math.abs(value - zoom) < .01),
++          change(now) {
++            zoom = now;
++            chrome.settingsPrivate.setDefaultZoom(now);
++            draw();
++          },
++        })),
++    note(
++        'Some websites choose the size of their text themselves. "Whole Website" changes those too, with their pictures.'),
++  ]);
++}
++
++// Languages and translation.
++
++const speech = () => chrome.languageSettingsPrivate;
++
++/** [those that are chosen in their order, the others] */
++async function languageLists() {
++  const all = await speech().getLanguageList();
++  const codes = pref('intl.accept_languages').split(',').filter(Boolean);
++  return [
++    codes.map(code => all.find(l => l.code === code)).filter(Boolean),
++    all.filter(l => !codes.includes(l.code) && !l.isProhibitedLanguage),
++  ];
++}
++
++/** Its own name, if that is another one. */
++const ownName = ({displayName, nativeDisplayName}) =>
++    nativeDisplayName === displayName ? undefined : nativeDisplayName;
++
++async function languages() {
++  const [chosen] = await languageLists();
++  const actions = (code, i) =>
++      [...(i === 0 ? [] : [{
++         icon: 'arrow-up',
++         title: 'Make It the First',
++         onclick: () => speech().moveLanguage(code, 'TOP'),
++       }]),
++       {
++         icon: 'trash',
++         title: 'Remove',
++         onclick: () => speech().disableLanguage(code),
++       },
++  ];
++  const several = chosen.length > 1;
++  return page('Languages', [
++    card(...chosen.map(
++        (language, i) => row({
++          title: language.displayName,
++          about: ownName(language),
++          value: i === 0 && several ? 'First' : undefined,
++          go: several,
++          onclick: several ?
++              () => menu(language.displayName, actions(language.code, i)) :
++              undefined,
++        }))),
++    note('Websites that have several languages choose from these.'),
++    button('Add Language', () => go('/languages/add')),
++  ]);
++}
++
++function languageSearch(all, choose) {
++  const list = make('div');
++  const draw = words => {
++    const found = all.filter(
++        ({displayName, nativeDisplayName}) =>
++            `${displayName} ${nativeDisplayName}`.toLowerCase().includes(
++                words.toLowerCase()));
++    list.replaceChildren(
++        found.length === 0 ?
++            nothing('language', 'No Languages Found') :
++            card(...found.map(language => row({
++                                title: language.displayName,
++                                about: ownName(language),
++                                onclick: () => choose(language.code),
++                              }))));
++  };
++  draw('');
++  return [field('Search Languages', draw), list];
++}
++
++async function addLanguage() {
++  const [, others] = await languageLists();
++  const choose = code => {
++    speech().enableLanguage(code);
++    history.back();
++  };
++  return page('Add Language', languageSearch(others, choose), '/languages');
++}
++
++async function translate() {
++  const [all, target, never] = await Promise.all([
++    speech().getLanguageList(),
++    speech().getTranslateTargetLanguage(),
++    speech().getNeverTranslateLanguages(),
++  ]);
++  const name = code => all.find(l => l.code === code)?.displayName ?? code;
++  const remove = code => {
++    speech().setEnableTranslationForLanguage(code, true);
++    setTimeout(refresh, 100);
++  };
++  return page('Translation', [
++    card(
++        prefToggle('translate.enabled', {
++          title: 'Offer to Translate',
++          about: 'If a website is not in one of your languages',
++        }),
++        row({
++          title: 'Translate To',
++          value: name(target),
++          go: true,
++          onclick: () => go('/translate/to'),
++        })),
++    heading('Never Translate'),
++    card(
++        ...never.map(
++            code => row({
++              title: name(code),
++              end: more('x', `Remove ${name(code)}`, () => remove(code)),
++            })),
++        row({
++          icon: 'plus',
++          title: 'Add Language',
++          onclick: () => go('/translate/never'),
++        })),
++  ]);
++}
++
++async function translateChoice(title, run) {
++  const all = await speech().getLanguageList();
++  const choose = code => {
++    run(code);
++    history.back();
++  };
++  return page(
++      title, languageSearch(all.filter(l => l.supportsTranslate), choose),
++      '/translate');
++}
++
++async function downloads() {
++  const path =
++      await ask('getDownloadLocationText', pref('download.default_directory'));
++  return page('Downloads', [
++    card(
++        row({
++          icon: 'folder',
++          title: 'Save In',
++          about: path,
++          go: true,
++          onclick: () => chrome.send('selectDownloadLocation'),
++        }),
++        prefToggle('plugins.always_open_pdf_externally', {
++          icon: 'file-text',
++          title: 'Save PDF Files',
++          about: 'They are not opened in a tab then.',
++        })),
++    card(row({
++      icon: 'download',
++      title: 'Show Downloads',
++      go: true,
++      onclick: () => go('chrome://downloads/'),
++    })),
++  ]);
++}
++
++async function services() {
++  const ENABLED = 'helium.services.enabled';
++  const off = !pref(ENABLED);
++  return page('Helium Services', [
++    card(toggle({
++      title: 'Use Helium Services',
++      about: 'Anonymous services of the makers of Helium',
++      on: !off,
++      async change(on) {
++        await setPref(ENABLED, on);
++        refresh();
++      },
++    })),
++    card(
++        prefToggle('helium.services.bangs', {
++          title: 'Search Shortcuts',
++          about: '"!w moon" searches Wikipedia for the moon.',
++          off,
++        }),
++        prefToggle(
++            'helium.services.ublock_assets',
++            {title: 'Filter Lists for Ad Blocking', off}),
++        prefToggle('helium.services.web_push', {
++          title: 'Messages From Websites',
++          about: 'Only from those that may send notifications',
++          off,
++        })),
++  ]);
++}
++
++async function about() {
++  const {version} = await ask('phonePage');
++  const chromium = /Chrome\/(\d+)/.exec(navigator.userAgent)?.[1];
++  return page('About Helium', [
++    card(
++        row({title: 'Helium', value: version}),
++        row({title: 'Made From', value: `Chromium ${chromium}`}), row({
++          title: 'Open-Source Licenses',
++          go: true,
++          onclick: () => go('chrome://credits/'),
++        })),
++  ]);
++}
++
++const PAGES = {
++  '/search': search,
++  '/searchEngines': search,
++  '/ads': ads,
++  '/privacy': privacy,
++  '/security': privacy,
++  '/cookies': privacy,
++  '/content': permissions,
++  '/content/all': sites,
++  '/clearBrowserData': clear,
++  '/clearOnExit': clearOnExit,
++  '/addresses': addresses,
++  '/payments': payments,
++  '/appearance': appearance,
++  '/fonts': appearance,
++  '/languages': languages,
++  '/languages/add': addLanguage,
++  '/translate': translate,
++  '/translate/to': () => translateChoice(
++      'Translate To', code => speech().setTranslateTargetLanguage(code)),
++  '/translate/never': () => translateChoice(
++      'Never Translate',
++      code => speech().setEnableTranslationForLanguage(code, false)),
++  '/downloads': downloads,
++  '/services': services,
++  '/help': about,
++};
++
++/** @param {URL} url */
++export function settings(url) {
++  const path = url.pathname.replace(/(.)\/$/, '$1');
++  const query = name => url.searchParams.get(name) ?? undefined;
++  if (path === '/content/siteDetails' && URL.canParse(query('site'))) {
++    return site(query('site'));
++  }
++  if (path === '/addresses/edit') {
++    return address(query('id'));
++  }
++  if (path === '/payments/edit') {
++    return payment(query('id'));
++  }
++  // Chromium writes "/content#location".
++  const type =
++      path === '/content' ? url.hash.slice(1) : path.replace('/content/', '');
++  const kind = PERMISSIONS.find(p => p.type === type);
++  return kind ? permission(kind) : (PAGES[path] ?? main)();
++}
+diff --git a/chrome/browser/resources/phone/util.js b/chrome/browser/resources/phone/util.js
+new file mode 100644
+index 0000000..6d6dd12
+--- /dev/null
++++ b/chrome/browser/resources/phone/util.js
+@@ -0,0 +1,83 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++// @ts-check
++
++/**
++ * @template {Element} T
++ * @param {string} selector
++ * @param {{new(): T}} type
++ * @return {T}
++ */
++export function get(selector, type) {
++  const found = document.querySelector(selector);
++  if (!(found instanceof type)) {
++    throw new Error(selector);
++  }
++  return found;
++}
++
++/**
++ * To the browser.
++ *
++ * @param {string} name
++ * @param {...unknown} parameters
++ */
++export function send(name, ...parameters) {
++  // @ts-ignore: only WebUI pages have it.
++  chrome.send(name, parameters);
++}
++
++/**
++ * An element with properties and children.
++ *
++ * @param {string} tag
++ * @param {Object<string, unknown>=} properties
++ * @param {...(Node|string)} children
++ * @return {HTMLElement}
++ */
++export function make(tag, properties, ...children) {
++  const element = document.createElement(tag);
++  Object.assign(element, properties);
++  element.append(...children);
++  return element;
++}
++
++/**
++ * One of the symbols in the page.
++ *
++ * @param {string} name
++ */
++export function icon(name) {
++  const space = 'http://www.w3.org/2000/svg';
++  const svg = document.createElementNS(space, 'svg');
++  svg.ariaHidden = 'true';
++  const use = document.createElementNS(space, 'use');
++  use.setAttribute('href', `#i-${name}`);
++  svg.append(use);
++  return svg;
++}
++
++/** @param {number} bytes */
++export function sizeText(bytes) {
++  const units = ['bytes', 'KB', 'MB', 'GB'];
++  let unit = 0;
++  while (bytes >= 1000 && unit < 3) {
++    bytes /= 1000;
++    ++unit;
++  }
++  return `${unit > 1 && bytes < 10 ? bytes.toFixed(1) : Math.round(bytes)} ${
++      units[unit]}`;
++}
++
++/** @param {number} time */
++export function dayText(time) {
++  const date = new Date(time);
++  return date.toLocaleDateString('en-US', {
++    month: 'short',
++    day: 'numeric',
++    ...(date.getFullYear() === new Date().getFullYear() ? {} :
++                                                          {year: 'numeric'}),
++  });
++}
+diff --git a/chrome/browser/ui/phone/BUILD.gn b/chrome/browser/ui/phone/BUILD.gn
+index 174275b..b1f2319 100644
+--- a/chrome/browser/ui/phone/BUILD.gn
++++ b/chrome/browser/ui/phone/BUILD.gn
+@@ -20,10 +20,12 @@ source_set("phone_theme") {
+     "phone_theme.cc",
+     "phone_theme.h",
+   ]
+-  public_deps = [ "//skia" ]
++  public_deps = [
++    "//base",
++    "//skia",
++  ]
+   deps = [
+     ":phone_ui",
+-    "//base",
+     "//components/dbus",
+     "//dbus",
+     "//ui/gfx:color_utils",
+@@ -51,6 +53,31 @@ source_set("phone_page") {
+   ]
+ }
+ 
++source_set("phone_pages") {
++  sources = [
++    "phone_pages.cc",
++    "phone_pages.h",
++  ]
++  deps = [
++    ":phone_theme",
++    ":phone_ui",
++    "//base",
++    "//chrome/browser:resources",
++    "//chrome/browser/history",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/ui/webui:favicon_source",
++    "//components/download/public/common:public",
++    "//components/favicon_base",
++    "//components/helium_services",
++    "//components/history/core/browser",
++    "//components/keyed_service/core",
++    "//content/public/browser",
++    "//extensions/browser",
++    "//services/network/public/mojom",
++    "//url",
++  ]
++}
++
+ source_set("phone_ui") {
+   sources = [
+     "phone_ui.cc",
+diff --git a/chrome/browser/ui/phone/phone_pages.cc b/chrome/browser/ui/phone/phone_pages.cc
+new file mode 100644
+index 0000000..3678374
+--- /dev/null
++++ b/chrome/browser/ui/phone/phone_pages.cc
+@@ -0,0 +1,259 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/phone/phone_pages.h"
++
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/cancelable_task_tracker.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "base/version_info/version_info.h"
++#include "chrome/browser/history/history_service_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/phone/phone_theme.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/webui/favicon_source.h"
++#include "chrome/grit/browser_resources.h"
++#include "components/download/public/common/download_danger_type.h"
++#include "components/download/public/common/download_item.h"
++#include "components/favicon_base/favicon_url_parser.h"
++#include "components/helium_services/helium_services_helpers.h"
++#include "components/history/core/browser/history_service.h"
++#include "components/history/core/browser/history_types.h"
++#include "content/public/browser/download_manager.h"
++#include "content/public/browser/url_data_source.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_ui.h"
++#include "content/public/browser/web_ui_data_source.h"
++#include "content/public/browser/web_ui_message_handler.h"
++#include "extensions/browser/disable_reason.h"
++#include "extensions/browser/extension_registrar.h"
++#include "extensions/browser/extension_registry.h"
++#include "services/network/public/mojom/content_security_policy.mojom.h"
++#include "url/gurl.h"
++
++namespace {
++
++constexpr int kHistoryAtOnce = 100;
++
++const char* GetState(const download::DownloadItem& item) {
++  switch (item.GetState()) {
++    case download::DownloadItem::IN_PROGRESS:
++      return item.IsDangerous() ? "dangerous"
++             : item.IsPaused()  ? "paused"
++                                : "running";
++    case download::DownloadItem::COMPLETE:
++      return item.GetFileExternallyRemoved() ? "gone" : "complete";
++    case download::DownloadItem::INTERRUPTED:
++      return item.CanResume() ? "interrupted" : "failed";
++    default:
++      return "canceled";
++  }
++}
++
++// What Chromium has no message for that such a page could send.
++class PhonePagesHandler : public content::WebUIMessageHandler,
++                          public content::WebContentsObserver {
++ public:
++  // content::WebUIMessageHandler:
++  void RegisterMessages() override {
++    Observe(web_ui()->GetWebContents());
++    Register("phonePage", &PhonePagesHandler::OnPage);
++    Register("phoneBlocker", &PhonePagesHandler::OnBlocker);
++    Register("phoneHistory", &PhonePagesHandler::OnHistory);
++    Register("phoneForget", &PhonePagesHandler::OnForget);
++    Register("phoneDownloads", &PhonePagesHandler::OnDownloads);
++    Register("phoneDownload", &PhonePagesHandler::OnDownload);
++  }
++  void OnJavascriptDisallowed() override { tracker_.TryCancelAll(); }
++
++  // content::WebContentsObserver:
++  void OnColorProviderChanged() override {
++    if (IsJavascriptAllowed()) {
++      FireWebUIListener("phone-colors", GetColors());
++    }
++  }
++
++ private:
++  void Register(const char* name,
++                void (PhonePagesHandler::*method)(const base::ListValue&)) {
++    web_ui()->RegisterMessageCallback(
++        name, base::BindRepeating(method, base::Unretained(this)));
++  }
++
++  // [callback]
++  void OnPage(const base::ListValue& arguments) {
++    AllowJavascript();
++    ResolveJavascriptCallback(
++        arguments[0],
++        base::DictValue()
++            .Set("colors", GetColors())
++            .Set("version", version_info::GetVersionNumber())
++            .Set("blocksAds", extensions::ExtensionRegistry::Get(profile())
++                                  ->enabled_extensions()
++                                  .Contains(helium::kUBlockOriginComponentId)));
++  }
++
++  // [on]
++  void OnBlocker(const base::ListValue& arguments) {
++    auto* const registrar = extensions::ExtensionRegistrar::Get(profile());
++    if (arguments[0].GetBool()) {
++      registrar->EnableExtension(helium::kUBlockOriginComponentId);
++    } else {
++      registrar->DisableExtension(
++          helium::kUBlockOriginComponentId,
++          {extensions::disable_reason::DISABLE_USER_ACTION});
++    }
++  }
++
++  // [callback, words, what is older than this or 0]
++  void OnHistory(const base::ListValue& arguments) {
++    AllowJavascript();
++    if (!GetHistory()) {
++      ResolveJavascriptCallback(arguments[0], base::ListValue());
++      return;
++    }
++    history::QueryOptions options;
++    options.max_count = kHistoryAtOnce;
++    options.duplicate_policy = history::QueryOptions::REMOVE_DUPLICATES_PER_DAY;
++    if (const double before = arguments[2].GetDouble(); before > 0) {
++      options.end_time = base::Time::FromMillisecondsSinceUnixEpoch(before);
++    }
++    GetHistory()->QueryHistory(
++        base::UTF8ToUTF16(arguments[1].GetString()), options,
++        base::BindOnce(&PhonePagesHandler::OnHistoryFound,
++                       base::Unretained(this), arguments[0].Clone()),
++        &tracker_);
++  }
++
++  void OnHistoryFound(base::Value callback, history::QueryResults results) {
++    base::ListValue pages;
++    for (const history::URLResult& page : results) {
++      pages.Append(
++          base::DictValue()
++              .Set("url", page.url().spec())
++              .Set("title", page.title())
++              .Set("time", page.visit_time().InMillisecondsFSinceUnixEpoch()));
++    }
++    ResolveJavascriptCallback(callback, pages);
++  }
++
++  // [address, ...]
++  void OnForget(const base::ListValue& arguments) {
++    std::vector<GURL> urls;
++    for (const base::Value& url : arguments) {
++      urls.emplace_back(url.GetString());
++    }
++    if (GetHistory()) {
++      GetHistory()->DeleteURLs(urls);
++    }
++  }
++
++  // [callback]
++  void OnDownloads(const base::ListValue& arguments) {
++    AllowJavascript();
++    content::DownloadManager::DownloadVector items;
++    profile()->GetDownloadManager()->GetAllDownloads(&items);
++    base::ListValue downloads;
++    for (download::DownloadItem* item : items) {
++      if (item->IsTransient() || item->IsTemporary()) {
++        continue;
++      }
++      item->UpdateObservers();  // Looks whether the file is still there.
++      downloads.Append(
++          base::DictValue()
++              .Set("id", static_cast<int>(item->GetId()))
++              .Set("name",
++                   item->GetFileNameToReportUser().BaseName().AsUTF8Unsafe())
++              .Set("url", item->GetURL().spec())
++              .Set("state", GetState(*item))
++              .Set("received", static_cast<double>(item->GetReceivedBytes()))
++              .Set("total", static_cast<double>(item->GetTotalBytes()))
++              .Set("time",
++                   item->GetStartTime().InMillisecondsFSinceUnixEpoch()));
++    }
++    ResolveJavascriptCallback(arguments[0], downloads);
++  }
++
++  // [id, what]
++  void OnDownload(const base::ListValue& arguments) {
++    download::DownloadItem* const item =
++        profile()->GetDownloadManager()->GetDownload(arguments[0].GetInt());
++    const std::string& what = arguments[1].GetString();
++    if (!item) {
++      return;
++    }
++    if (what == "open") {
++      item->OpenDownload();
++    } else if (what == "pause") {
++      item->Pause();
++    } else if (what == "resume") {
++      item->Resume(/*user_resume=*/true);
++    } else if (what == "cancel") {
++      item->Cancel(/*user_cancel=*/true);
++    } else if (what == "keep") {
++      item->ValidateDangerousDownload();
++    } else if (what == "remove") {
++      item->Remove();
++    } else if (what == "delete") {
++      // It is gone from the list as well once the file is.
++      item->DeleteFile(base::BindOnce(&PhonePagesHandler::OnFileDeleted,
++                                      weak_factory_.GetWeakPtr(),
++                                      item->GetId()));
++    }
++  }
++
++  void OnFileDeleted(uint32_t id, bool deleted) {
++    download::DownloadItem* const item =
++        profile()->GetDownloadManager()->GetDownload(id);
++    if (item && deleted) {
++      item->Remove();
++    }
++  }
++
++  base::DictValue GetColors() {
++    return GetPhoneCssColors(profile()->IsOffTheRecord());
++  }
++  history::HistoryService* GetHistory() {
++    return HistoryServiceFactory::GetForProfile(
++        profile(), ServiceAccessType::EXPLICIT_ACCESS);
++  }
++  Profile* profile() { return Profile::FromWebUI(web_ui()); }
++
++  base::CancelableTaskTracker tracker_;
++  base::WeakPtrFactory<PhonePagesHandler> weak_factory_{this};
++};
++
++}  // namespace
++
++void UsePhonePages(content::WebUI* web_ui, content::WebUIDataSource* source) {
++  if (!phone_ui::IsEnabled()) {
++    return;
++  }
++  source->AddResourcePath("", IDR_PHONE_PAGES_HTML);
++  source->SetDefaultResource(IDR_PHONE_PAGES_HTML);
++  source->AddResourcePath("phone/pages.css", IDR_PHONE_PAGES_CSS);
++  source->AddResourcePath("phone/pages.js", IDR_PHONE_PAGES_JS);
++  source->AddResourcePath("phone/frame.js", IDR_PHONE_FRAME_JS);
++  source->AddResourcePath("phone/settings.js", IDR_PHONE_SETTINGS_JS);
++  source->AddResourcePath("phone/lists.js", IDR_PHONE_LISTS_JS);
++  source->AddResourcePath("phone/util.js", IDR_PHONE_UTIL_JS);
++  source->OverrideContentSecurityPolicy(
++      network::mojom::CSPDirectiveName::ImgSrc,
++      "img-src chrome://favicon2 chrome://theme data: 'self';");
++  Profile* const profile = Profile::FromWebUI(web_ui);
++  content::URLDataSource::Add(
++      profile, std::make_unique<FaviconSource>(
++                   profile, chrome::FaviconUrlFormat::kFavicon2));
++  web_ui->AddMessageHandler(std::make_unique<PhonePagesHandler>());
++}
+diff --git a/chrome/browser/ui/phone/phone_pages.h b/chrome/browser/ui/phone/phone_pages.h
+new file mode 100644
+index 0000000..85c21f8
+--- /dev/null
++++ b/chrome/browser/ui/phone/phone_pages.h
+@@ -0,0 +1,19 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_PHONE_PHONE_PAGES_H_
++#define CHROME_BROWSER_UI_PHONE_PHONE_PAGES_H_
++
++namespace content {
++class WebUI;
++class WebUIDataSource;
++}  // namespace content
++
++// The settings, the history, the downloads, the bookmarks and the passwords are
++// made for wide windows and a mouse. With --phone-ui their addresses, and what
++// Chromium offers to their pages, stay as they are. Only the page is another
++// one: resources/phone/pages.html. Does nothing without --phone-ui.
++void UsePhonePages(content::WebUI* web_ui, content::WebUIDataSource* source);
++
++#endif  // CHROME_BROWSER_UI_PHONE_PHONE_PAGES_H_
+diff --git a/chrome/browser/ui/phone/phone_theme.cc b/chrome/browser/ui/phone/phone_theme.cc
+index da3839f..f798a6c 100644
+--- a/chrome/browser/ui/phone/phone_theme.cc
++++ b/chrome/browser/ui/phone/phone_theme.cc
+@@ -19,6 +19,7 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
++#include "base/strings/stringprintf.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/values.h"
+@@ -226,6 +227,21 @@ const PhoneColors& GetPhoneColors(bool is_private) {
+   return is_private ? kPrivate : PhoneSettingsProvider::GetInstance().colors();
+ }
+ 
++base::DictValue GetPhoneCssColors(bool is_private) {
++  const PhoneColors& colors = GetPhoneColors(is_private);
++  auto css = [](SkColor color) {
++    return base::StringPrintf("#%06X", color & 0xFFFFFF);
++  };
++  return base::DictValue()
++      .Set("page", css(colors.page))
++      .Set("bar", css(colors.bar))
++      .Set("pill", css(colors.pill))
++      .Set("on", css(colors.text))
++      .Set("sub", css(colors.dimmed))
++      .Set("accent", css(colors.accent))
++      .Set("on-accent", css(colors.on_accent));
++}
++
+ void PublishTopIsLight(bool is_light) {
+   static std::optional<bool> published;
+   if (published == is_light) {
+diff --git a/chrome/browser/ui/phone/phone_theme.h b/chrome/browser/ui/phone/phone_theme.h
+index 7c5042b..60d492c 100644
+--- a/chrome/browser/ui/phone/phone_theme.h
++++ b/chrome/browser/ui/phone/phone_theme.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_PHONE_PHONE_THEME_H_
+ #define CHROME_BROWSER_UI_PHONE_PHONE_THEME_H_
+ 
++#include "base/values.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ 
+ // The browser has the theme that is chosen on the phone's home screen, which
+@@ -28,6 +29,9 @@ struct PhoneColors {
+ // Private windows have colors of their own.
+ const PhoneColors& GetPhoneColors(bool is_private);
+ 
++// For the pages of the phone interface. The names are those in phone.css.
++base::DictValue GetPhoneCssColors(bool is_private);
++
+ // Tells the home screen whether the top of the window is light, so that the
+ // clock and the battery beside the notch can be dark there.
+ void PublishTopIsLight(bool is_light);
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index 5ec2fbf..de21fa6 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -38,6 +38,8 @@ source_set("phone_sheet") {
+   sources = [
+     "phone_blocker.cc",
+     "phone_blocker.h",
++    "phone_files.cc",
++    "phone_files.h",
+     "phone_page_ui.cc",
+     "phone_page_ui.h",
+     "phone_sheet.cc",
+@@ -83,6 +85,7 @@ source_set("phone_sheet") {
+     "//components/keyed_service/core",
+     "//components/security_state/core",
+     "//components/tabs:public",
++    "//chrome/common",
+     "//extensions/browser",
+     "//extensions/common",
+     "//net",
+@@ -91,6 +94,7 @@ source_set("phone_sheet") {
+     "//third_party/blink/public/common",
+     "//ui/base",
+     "//ui/gfx",
++    "//ui/shell_dialogs",
+     "//ui/views/controls/webview",
+     "//url",
+   ]
+diff --git a/chrome/browser/ui/views/phone/phone_files.cc b/chrome/browser/ui/views/phone/phone_files.cc
+new file mode 100644
+index 0000000..162f54c
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_files.cc
+@@ -0,0 +1,406 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_files.h"
++
++#include <algorithm>
++#include <map>
++#include <memory>
++#include <utility>
++
++#include "base/containers/to_vector.h"
++#include "base/files/file_enumerator.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/memory/ref_counted_memory.h"
++#include "base/no_destructor.h"
++#include "base/path_service.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/task/thread_pool.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/phone/phone_sheet.h"
++#include "chrome/common/chrome_paths.h"
++#include "net/base/mime_util.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++#include "ui/shell_dialogs/select_file_dialog_factory.h"
++#include "ui/shell_dialogs/select_file_policy.h"
++#include "ui/shell_dialogs/selected_file_info.h"
++
++namespace {
++
++// In the place of a number of a file.
++constexpr int kPlaces = 0;
++constexpr int kPhotos = -1;
++
++// ponytail: the newest ones, in one piece. Pages of them if somebody misses
++// an old photo: until then it is found in its folder.
++constexpr size_t kMaxPhotos = 600;
++constexpr size_t kMaxPictureBytes = 64 * 1024 * 1024;
++constexpr char kPicturePath[] = "picture/";
++
++// What the choosers that are open have shown.
++std::map<int, PhoneFiles::File>& GetKnown() {
++  static base::NoDestructor<std::map<int, PhoneFiles::File>> known;
++  return *known;
++}
++
++std::string GetExtension(const base::FilePath& path) {
++  const std::string extension = path.FinalExtension();
++  return base::ToLowerASCII(extension.empty() ? "" : extension.substr(1));
++}
++
++// "folder", "image", "video", "audio" or "file".
++std::string GetKind(const PhoneFiles::File& file) {
++  if (file.is_folder) {
++    return "folder";
++  }
++  std::string type;
++  net::GetMimeTypeFromFile(file.path, &type);
++  type = type.substr(0, type.find('/'));
++  return type == "image" || type == "video" || type == "audio" ? type : "file";
++}
++
++bool IsWanted(const PhoneFiles::Options& options,
++              const PhoneFiles::File& file) {
++  if (file.path.BaseName().value().starts_with('.')) {
++    return false;
++  }
++  return file.is_folder ||
++         (!options.folder &&
++          (options.extensions.empty() ||
++           options.extensions.contains(GetExtension(file.path))));
++}
++
++void SortNewestFirst(std::vector<PhoneFiles::File>& files) {
++  std::ranges::sort(files, [](const auto& a, const auto& b) {
++    if (a.is_folder != b.is_folder) {
++      return a.is_folder;
++    }
++    return a.is_folder
++               ? base::CompareCaseInsensitiveASCII(
++                     a.path.BaseName().value(), b.path.BaseName().value()) < 0
++               : a.time > b.time;
++  });
++}
++
++// Runs where files may be read, as the next three do.
++std::vector<PhoneFiles::File> ListFolder(const PhoneFiles::Options& options,
++                                         const base::FilePath& folder) {
++  std::vector<PhoneFiles::File> files;
++  base::FileEnumerator all(
++      folder, /*recursive=*/false,
++      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
++  while (!all.Next().empty()) {
++    const base::FileEnumerator::FileInfo info = all.GetInfo();
++    PhoneFiles::File file{folder.Append(info.GetName()), info.IsDirectory(),
++                          info.GetSize(), info.GetLastModifiedTime()};
++    if (IsWanted(options, file)) {
++      files.push_back(std::move(file));
++    }
++  }
++  return files;
++}
++
++std::vector<PhoneFiles::File> ListSorted(const PhoneFiles::Options& options,
++                                         const base::FilePath& folder) {
++  std::vector<PhoneFiles::File> files = ListFolder(options, folder);
++  SortNewestFirst(files);
++  return files;
++}
++
++std::vector<PhoneFiles::File> ListPlaces() {
++  std::vector<PhoneFiles::File> places;
++  auto add = [&places](const base::FilePath& path) {
++    if (base::DirectoryExists(path) && base::PathIsReadable(path)) {
++      places.push_back({path, /*is_folder=*/true});
++    }
++  };
++  for (const int key : {static_cast<int>(chrome::DIR_DEFAULT_DOWNLOADS),
++                        static_cast<int>(chrome::DIR_USER_DOCUMENTS),
++                        static_cast<int>(chrome::DIR_USER_PICTURES),
++                        static_cast<int>(chrome::DIR_USER_VIDEOS),
++                        static_cast<int>(chrome::DIR_USER_MUSIC)}) {
++    base::FilePath path;
++    if (base::PathService::Get(key, &path)) {
++      add(path);
++    }
++  }
++  // Memory cards and what is plugged in.
++  const base::FilePath media =
++      base::FilePath("/run/media").Append(base::GetHomeDir().BaseName());
++  base::FileEnumerator cards(media, /*recursive=*/false,
++                             base::FileEnumerator::DIRECTORIES);
++  for (base::FilePath path = cards.Next(); !path.empty(); path = cards.Next()) {
++    add(path);
++  }
++  return places;
++}
++
++std::vector<PhoneFiles::File> ListPhotos(const PhoneFiles::Options& options) {
++  std::vector<PhoneFiles::File> photos;
++  for (const PhoneFiles::File& place : ListPlaces()) {
++    std::vector<base::FilePath> folders = {place.path};
++    while (!folders.empty()) {
++      const base::FilePath folder = std::move(folders.back());
++      folders.pop_back();
++      for (PhoneFiles::File& file : ListFolder(options, folder)) {
++        if (file.is_folder) {
++          folders.push_back(std::move(file.path));
++        } else if (const std::string kind = GetKind(file);
++                   kind == "image" || kind == "video") {
++          photos.push_back(std::move(file));
++        }
++      }
++    }
++  }
++  SortNewestFirst(photos);
++  photos.resize(std::min(photos.size(), kMaxPhotos));
++  return photos;
++}
++
++base::FilePath GetSavePath(base::FilePath path) {
++  if (!path.IsAbsolute() || !base::PathIsWritable(path.DirName())) {
++    path = base::PathService::CheckedGet(chrome::DIR_DEFAULT_DOWNLOADS)
++               .Append(path.BaseName());
++  }
++  return base::GetUniquePath(path);
++}
++
++class PhoneFileDialog : public ui::SelectFileDialog {
++ public:
++  PhoneFileDialog(Listener* listener,
++                  std::unique_ptr<ui::SelectFilePolicy> policy)
++      : SelectFileDialog(listener, std::move(policy)) {}
++
++  // ui::BaseShellDialog:
++  bool IsRunning(gfx::NativeWindow owning_window) const override {
++    return running_;
++  }
++  void ListenerDestroyed() override { listener_ = nullptr; }
++
++ private:
++  ~PhoneFileDialog() override = default;
++
++  // ui::SelectFileDialog:
++  bool HasMultipleFileTypeChoicesImpl() override { return false; }
++  void SelectFileImpl(Type type,
++                      const std::u16string& title,
++                      const base::FilePath& default_path,
++                      const FileTypeInfo* file_types,
++                      int file_type_index,
++                      const base::FilePath::StringType& default_extension,
++                      gfx::NativeWindow owning_window,
++                      const GURL* caller) override {
++    running_ = true;
++    type_index_ = file_type_index;
++    auto done = base::BindOnce(&PhoneFileDialog::OnChosen, this);
++    if (type == SELECT_SAVEAS_FILE) {
++      // Not a question on a phone: it is in Downloads then, under a name that
++      // is free.
++      base::ThreadPool::PostTaskAndReplyWithResult(
++          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++          base::BindOnce(&GetSavePath, default_path),
++          base::BindOnce([](base::FilePath path) {
++            return path.empty() ? std::vector<base::FilePath>()
++                                : std::vector{std::move(path)};
++          }).Then(std::move(done)));
++      return;
++    }
++
++    PhoneFiles::Options options;
++    options.multiple = type == SELECT_OPEN_MULTI_FILE;
++    options.folder = type == SELECT_FOLDER || type == SELECT_UPLOAD_FOLDER ||
++                     type == SELECT_EXISTING_FOLDER;
++    std::vector<std::string> extensions;
++    for (const auto& kind : file_types
++                                ? file_types->extensions
++                                : std::vector<std::vector<std::string>>()) {
++      for (const std::string& extension : kind) {
++        extensions.push_back(base::ToLowerASCII(extension));
++      }
++    }
++    options.extensions = std::move(extensions);
++
++    BrowserView* const view =
++        owning_window
++            ? BrowserView::GetBrowserViewForNativeWindow(owning_window)
++            : nullptr;
++    PhoneSheet* const sheet =
++        view ? PhoneSheet::From(view->browser()) : nullptr;
++    if (sheet) {
++      sheet->ShowFiles(std::move(options), std::move(done));
++    } else {
++      std::move(done).Run({});
++    }
++  }
++
++  void OnChosen(std::vector<base::FilePath> paths) {
++    running_ = false;
++    if (!listener_) {
++      return;
++    }
++    if (paths.empty()) {
++      listener_->FileSelectionCanceled();
++    } else if (paths.size() == 1) {
++      listener_->FileSelected(ui::SelectedFileInfo(paths[0]), type_index_);
++    } else {
++      listener_->MultiFilesSelected(base::ToVector(
++          paths, [](const auto& path) { return ui::SelectedFileInfo(path); }));
++    }
++  }
++
++  bool running_ = false;
++  int type_index_ = 0;
++};
++
++class PhoneFileDialogFactory : public ui::SelectFileDialogFactory {
++ public:
++  // ui::SelectFileDialogFactory:
++  ui::SelectFileDialog* Create(
++      ui::SelectFileDialog::Listener* listener,
++      std::unique_ptr<ui::SelectFilePolicy> policy) override {
++    return new PhoneFileDialog(listener, std::move(policy));
++  }
++};
++
++bool IsPicture(const std::string& path) {
++  return path.starts_with(kPicturePath);
++}
++
++scoped_refptr<base::RefCountedMemory> ReadPicture(const base::FilePath& path) {
++  std::string bytes;
++  if (!base::ReadFileToStringWithMaxSize(path, &bytes, kMaxPictureBytes)) {
++    return nullptr;
++  }
++  return base::MakeRefCounted<base::RefCountedString>(std::move(bytes));
++}
++
++void GetPicture(const std::string& path,
++                content::WebUIDataSource::GotDataCallback callback) {
++  int id = 0;
++  const std::string name = path.substr(std::size(kPicturePath) - 1);
++  base::StringToInt(name.substr(0, name.find('.')), &id);
++  const auto it = GetKnown().find(id);
++  if (it == GetKnown().end() || GetKind(it->second) != "image") {
++    std::move(callback).Run(nullptr);
++    return;
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      base::BindOnce(&ReadPicture, it->second.path), std::move(callback));
++}
++
++}  // namespace
++
++// static
++void PhoneFiles::Install() {
++  static bool installed = false;
++  if (!std::exchange(installed, true)) {
++    ui::SelectFileDialog::SetFactory(
++        std::make_unique<PhoneFileDialogFactory>());
++  }
++}
++
++PhoneFiles::PhoneFiles(Options options, Callback callback, ShowCallback show)
++    : options_(std::move(options)),
++      callback_(std::move(callback)),
++      show_(std::move(show)) {}
++
++PhoneFiles::~PhoneFiles() {
++  for (const auto& [path, id] : shown_) {
++    GetKnown().erase(id);
++  }
++  if (callback_) {
++    std::move(callback_).Run({});
++  }
++}
++
++base::DictValue PhoneFiles::GetOptions() const {
++  // Without a website's wish there may be photos as well.
++  const bool photos =
++      !options_.folder &&
++      (options_.extensions.empty() ||
++       std::ranges::any_of(options_.extensions, [](const auto& extension) {
++         const std::string kind = GetKind({base::FilePath("a." + extension)});
++         return kind == "image" || kind == "video";
++       }));
++  return base::DictValue()
++      .Set("multiple", options_.multiple)
++      .Set("folder", options_.folder)
++      .Set("photos", photos);
++}
++
++bool PhoneFiles::OnMessage(std::string_view name, const base::Value& argument) {
++  if (name == "openFolder" && argument.is_int()) {
++    Open(argument.GetInt());
++  } else if (name == "choose" && argument.is_list()) {
++    std::vector<base::FilePath> paths;
++    for (const base::Value& id : argument.GetList()) {
++      const File* const file = id.is_int() ? Find(id.GetInt()) : nullptr;
++      if (file && file->is_folder == options_.folder) {
++        paths.push_back(file->path);
++      }
++    }
++    if (!paths.empty() && callback_) {
++      std::move(callback_).Run(std::move(paths));
++      return true;
++    }
++  }
++  return false;
++}
++
++const PhoneFiles::File* PhoneFiles::Find(int id) const {
++  const auto it = GetKnown().find(id);
++  return it != GetKnown().end() && shown_.contains(it->second.path)
++             ? &it->second
++             : nullptr;
++}
++
++void PhoneFiles::Open(int id) {
++  base::OnceCallback<std::vector<File>()> list;
++  std::string title;
++  if (id == kPlaces) {
++    list = base::BindOnce(&ListPlaces);
++  } else if (id == kPhotos) {
++    list = base::BindOnce(&ListPhotos, options_);
++  } else if (const File* const folder = Find(id); folder && folder->is_folder) {
++    title = folder->path.BaseName().AsUTF8Unsafe();
++    list = base::BindOnce(&ListSorted, options_, folder->path);
++  } else {
++    return;
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++      std::move(list),
++      base::BindOnce(&PhoneFiles::OnListed, weak_factory_.GetWeakPtr(), id,
++                     std::move(title)));
++}
++
++void PhoneFiles::OnListed(int id, std::string title, std::vector<File> files) {
++  static int last_id = 0;
++  base::ListValue entries;
++  for (File& file : files) {
++    const auto [it, is_new] = shown_.try_emplace(file.path, last_id + 1);
++    last_id += is_new;
++    entries.Append(base::DictValue()
++                       .Set("id", it->second)
++                       .Set("name", file.path.BaseName().AsUTF8Unsafe())
++                       .Set("type", GetExtension(file.path))
++                       .Set("kind", GetKind(file))
++                       .Set("size", static_cast<double>(file.size))
++                       .Set("time", file.time.InMillisecondsFSinceUnixEpoch()));
++    GetKnown()[it->second] = std::move(file);
++  }
++  show_.Run(base::DictValue()
++                .Set("id", id)
++                .Set("title", title)
++                .Set("entries", std::move(entries)));
++}
++
++// static
++void PhoneFiles::AddPictures(content::WebUIDataSource* source) {
++  source->SetRequestFilter(base::BindRepeating(&IsPicture),
++                           base::BindRepeating(&GetPicture));
++}
+diff --git a/chrome/browser/ui/views/phone/phone_files.h b/chrome/browser/ui/views/phone/phone_files.h
+new file mode 100644
+index 0000000..ccc8f2c
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_files.h
+@@ -0,0 +1,74 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_FILES_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_FILES_H_
++
++#include <map>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/containers/flat_set.h"
++#include "base/files/file_path.h"
++#include "base/functional/callback.h"
++#include "base/memory/weak_ptr.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "content/public/browser/web_ui_data_source.h"
++
++// Sailfish has neither a desktop portal nor GTK or Qt dialogs that a program
++// without Silica could open. The sheet of the window shows files instead: the
++// view "files" of chrome://phone. This is its part in the browser.
++//
++// The page never gets a path and never sends one. It knows files by numbers,
++// and only those that it was shown.
++class PhoneFiles {
++ public:
++  struct Options {
++    bool multiple = false;
++    // A folder is wanted, not a file.
++    bool folder = false;
++    // In lower case and without a dot. Empty: any file.
++    base::flat_set<std::string> extensions;
++  };
++  struct File {
++    base::FilePath path;
++    bool is_folder = false;
++    int64_t size = 0;
++    base::Time time;
++  };
++  // Empty if nothing was chosen.
++  using Callback = base::OnceCallback<void(std::vector<base::FilePath>)>;
++  using ShowCallback = base::RepeatingCallback<void(base::DictValue folder)>;
++
++  // From now on websites and the browser get this chooser.
++  static void Install();
++
++  PhoneFiles(Options options, Callback callback, ShowCallback show);
++  ~PhoneFiles();
++
++  base::DictValue GetOptions() const;
++
++  // True if files were chosen: the sheet can go.
++  bool OnMessage(std::string_view name, const base::Value& argument);
++
++  // For the pictures in the page.
++  static void AddPictures(content::WebUIDataSource* source);
++
++ private:
++  // Null if it was not shown.
++  const File* Find(int id) const;
++  void Open(int id);
++  void OnListed(int id, std::string title, std::vector<File> files);
++
++  const Options options_;
++  Callback callback_;
++  const ShowCallback show_;
++  // With their numbers: a file that is listed again keeps its own.
++  std::map<base::FilePath, int> shown_;
++  base::WeakPtrFactory<PhoneFiles> weak_factory_{this};
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_FILES_H_
+diff --git a/chrome/browser/ui/views/phone/phone_page_ui.cc b/chrome/browser/ui/views/phone/phone_page_ui.cc
+index 0e7ab68..1243a0e 100644
+--- a/chrome/browser/ui/views/phone/phone_page_ui.cc
++++ b/chrome/browser/ui/views/phone/phone_page_ui.cc
+@@ -11,6 +11,7 @@
+ #include "base/values.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/views/phone/phone_files.h"
+ #include "chrome/browser/ui/views/phone/phone_sheet.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+ #include "chrome/grit/browser_resources.h"
+@@ -27,8 +28,8 @@ class PhonePageHandler : public content::WebUIMessageHandler {
+  public:
+   // content::WebUIMessageHandler:
+   void RegisterMessages() override {
+-    for (const char* name :
+-         {"ready", "hide", "kind", "select", "close", "command", "blockAds"}) {
++    for (const char* name : {"ready", "hide", "kind", "select", "close",
++                             "command", "blockAds", "openFolder", "choose"}) {
+       web_ui()->RegisterMessageCallback(
+           name, base::BindRepeating(&PhonePageHandler::OnMessage,
+                                     base::Unretained(this), std::string(name)));
+@@ -65,9 +66,12 @@ PhonePageUI::PhonePageUI(content::WebUI* web_ui) : WebUIController(web_ui) {
+   source->SetDefaultResource(IDR_PHONE_HTML);
+   source->AddResourcePath("phone.css", IDR_PHONE_CSS);
+   source->AddResourcePath("phone.js", IDR_PHONE_JS);
+-  // The icons and pictures of tabs.
++  source->AddResourcePath("files.js", IDR_PHONE_FILES_JS);
++  source->AddResourcePath("util.js", IDR_PHONE_UTIL_JS);
++  PhoneFiles::AddPictures(source);
++  // The icons and pictures of tabs, and the photos in the file chooser.
+   source->OverrideContentSecurityPolicy(
+-      network::mojom::CSPDirectiveName::ImgSrc, "img-src data:;");
++      network::mojom::CSPDirectiveName::ImgSrc, "img-src data: 'self';");
+   web_ui->AddMessageHandler(std::make_unique<PhonePageHandler>());
+ }
+ 
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.cc b/chrome/browser/ui/views/phone/phone_sheet.cc
+index 3d99136..4329324 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.cc
++++ b/chrome/browser/ui/views/phone/phone_sheet.cc
+@@ -12,7 +12,6 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/strings/strcat.h"
+-#include "base/strings/stringprintf.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ssl/chrome_security_state_util.h"
+@@ -42,7 +41,6 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_ui.h"
+ #include "content/public/common/url_constants.h"
+-#include "third_party/blink/public/common/page/page_zoom.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/base/webui/web_ui_util.h"
+@@ -85,32 +83,15 @@ std::string GetIcon(content::WebContents* contents) {
+ 
+ }  // namespace
+ 
+-base::DictValue GetPhoneCssColors(bool is_private) {
+-  const PhoneColors& colors = GetPhoneColors(is_private);
+-  auto css = [](SkColor color) {
+-    return base::StringPrintf("#%06X", color & 0xFFFFFF);
+-  };
+-  return base::DictValue()
+-      .Set("page", css(colors.page))
+-      .Set("bar", css(colors.bar))
+-      .Set("pill", css(colors.pill))
+-      .Set("on", css(colors.text))
+-      .Set("sub", css(colors.dimmed))
+-      .Set("accent", css(colors.accent))
+-      .Set("on-accent", css(colors.on_accent));
+-}
+-
+ PhoneSheet::PhoneSheet(BrowserWindowInterface* browser)
+     : browser_(browser), user_data_(browser->GetUnownedUserDataHost(), *this) {
+-  // These pages are made for wide windows and would be cut off at the right.
+-  // They need 550 and 600 units.
++  PhoneFiles::Install();
++  // Our pages have the size of the phone's own, whatever the websites have.
+   content::HostZoomMap* const zoom =
+       content::HostZoomMap::GetDefaultForBrowserContext(browser->GetProfile());
+-  for (const auto& [host, factor] :
+-       {std::pair("settings", .75), std::pair("history", 2 / 3.),
+-        std::pair("bookmarks", 2 / 3.)}) {
+-    zoom->SetZoomLevelForHostAndScheme(content::kChromeUIScheme, host,
+-                                       blink::ZoomFactorToZoomLevel(factor));
++  for (const char* host : {"phone", "phone-start", "settings", "history",
++                           "downloads", "bookmarks", "password-manager"}) {
++    zoom->SetZoomLevelForHostAndScheme(content::kChromeUIScheme, host, 0);
+   }
+ }
+ 
+@@ -126,6 +107,9 @@ PhoneSheet* PhoneSheet::From(BrowserWindowInterface* browser) {
+ 
+ void PhoneSheet::Show(std::string_view view) {
+   view_ = view;
++  if (view_ != "files") {
++    files_.reset();
++  }
+   shows_private_ = browser_->GetProfile()->IsOffTheRecord();
+   if (!widget_) {
+     views::Widget* const window =
+@@ -168,6 +152,14 @@ void PhoneSheet::Show(std::string_view view) {
+   }
+ }
+ 
++void PhoneSheet::ShowFiles(PhoneFiles::Options options,
++                           PhoneFiles::Callback callback) {
++  files_ = std::make_unique<PhoneFiles>(
++      std::move(options), std::move(callback),
++      base::BindRepeating(&PhoneSheet::OnFolder, base::Unretained(this)));
++  Show("files");
++}
++
+ bool PhoneSheet::IsPage(const content::WebContents* contents) const {
+   return web_view_ && web_view_->web_contents() == contents;
+ }
+@@ -189,6 +181,10 @@ void PhoneSheet::OnMessage(std::string_view name, const base::Value& argument) {
+     Close(argument.GetList());
+   } else if (name == "command" && argument.is_string()) {
+     Run(argument.GetString());
++  } else if (name == "openFolder" || name == "choose") {
++    if (files_ && files_->OnMessage(name, argument)) {
++      Hide();
++    }
+   } else if (name == "blockAds") {
+     // The website loads again, and UpdatePage() follows from that.
+     if (content::WebContents* const website =
+@@ -237,6 +233,7 @@ void PhoneSheet::OnWidgetDestroying(views::Widget* widget) {
+ void PhoneSheet::Hide() {
+   TabStripModelObserver::StopObservingAll(this);
+   pictures_.reset();
++  files_.reset();
+   view_.clear();
+   if (widget_) {
+     widget_->Hide();
+@@ -319,6 +316,9 @@ base::DictValue PhoneSheet::GetState() const {
+       website ? GetPhoneBlockerState(website) : PhoneBlockerState();
+   state.Set("blocksAds", blocker.on);
+   state.Set("blocked", blocker.count);
++  if (files_) {
++    state.Set("files", files_->GetOptions());
++  }
+   return state;
+ }
+ 
+@@ -445,6 +445,11 @@ void PhoneSheet::ToggleDesktopSite() {
+   website->GetController().LoadOriginalRequestURL();
+ }
+ 
++void PhoneSheet::OnFolder(base::DictValue folder) {
++  web_view_->web_contents()->GetWebUI()->CallJavascriptFunctionUnsafe(
++      "phone.folder", folder);
++}
++
+ void PhoneSheet::OnPicture(content::WebContents* contents,
+                            ThumbnailTracker::CompressedThumbnailData data) {
+   tabs::TabInterface* const tab =
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.h b/chrome/browser/ui/views/phone/phone_sheet.h
+index b5ae8e1..6031794 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.h
++++ b/chrome/browser/ui/views/phone/phone_sheet.h
+@@ -16,6 +16,7 @@
+ #include "base/values.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "chrome/browser/ui/thumbnails/thumbnail_tracker.h"
++#include "chrome/browser/ui/views/phone/phone_files.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ #include "ui/views/widget/widget.h"
+ #include "ui/views/widget/widget_observer.h"
+@@ -34,12 +35,9 @@ namespace views {
+ class WebView;
+ }
+ 
+-// For the pages of the phone interface. The names are those in phone.css.
+-base::DictValue GetPhoneCssColors(bool is_private);
+-
+-// Shows chrome://phone over a whole browser window: the tab cards, the menu or
+-// the shield. phone.js describes what is said between the page and this class.
+-// The page is loaded at the first use and then kept.
++// Shows chrome://phone over a whole browser window: the tab cards, the menu,
++// the shield or the file chooser. phone.js describes what is said between the
++// page and this class. The page is loaded at the first use and then kept.
+ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+  public:
+   DECLARE_USER_DATA(PhoneSheet);
+@@ -53,6 +51,9 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+   // `view` is "tabs", "menu" or "shield".
+   void Show(std::string_view view);
+ 
++  // The view "files". Goes to the callback with nothing if it is left.
++  void ShowFiles(PhoneFiles::Options options, PhoneFiles::Callback callback);
++
+   // What is shown, or empty.
+   const std::string& view() const { return view_; }
+   // Whether the tab cards that are shown are the private ones. They have the
+@@ -101,6 +102,7 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+   void Run(std::string_view command);
+   void OpenTab(bool is_private);
+   void ToggleDesktopSite();
++  void OnFolder(base::DictValue folder);
+   void OnPicture(content::WebContents* contents,
+                  ThumbnailTracker::CompressedThumbnailData data);
+ 
+@@ -113,6 +115,8 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+   base::RepeatingClosure on_change_;
+   // Only while the tab cards are shown.
+   std::unique_ptr<ThumbnailTracker> pictures_;
++  // Only while the file chooser is shown.
++  std::unique_ptr<PhoneFiles> files_;
+   base::ScopedObservation<views::Widget, views::WidgetObserver> window_{this};
+   ui::ScopedUnownedUserData<PhoneSheet> user_data_;
+ };
+diff --git a/chrome/browser/ui/views/phone/phone_start_ui.cc b/chrome/browser/ui/views/phone/phone_start_ui.cc
+index f08b5a9..4c88c48 100644
+--- a/chrome/browser/ui/views/phone/phone_start_ui.cc
++++ b/chrome/browser/ui/views/phone/phone_start_ui.cc
+@@ -18,8 +18,8 @@
+ #include "base/values.h"
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/phone/phone_theme.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
+-#include "chrome/browser/ui/views/phone/phone_sheet.h"
+ #include "chrome/browser/ui/webui/favicon_source.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/browser_resources.h"
+diff --git a/chrome/browser/ui/webui/bookmarks/BUILD.gn b/chrome/browser/ui/webui/bookmarks/BUILD.gn
+index fe6faed..289c723 100644
+--- a/chrome/browser/ui/webui/bookmarks/BUILD.gn
++++ b/chrome/browser/ui/webui/bookmarks/BUILD.gn
+@@ -31,6 +31,7 @@ if (!is_android) {
+       "//chrome/browser/resources/bookmarks:resources",
+       "//chrome/browser/signin",
+       "//chrome/browser/sync",
++      "//chrome/browser/ui/phone:phone_pages",
+       "//chrome/browser/ui:ui_features",
+       "//chrome/browser/ui/bookmarks",
+       "//chrome/browser/ui/browser_window",
+diff --git a/chrome/browser/ui/webui/bookmarks/bookmarks_ui.cc b/chrome/browser/ui/webui/bookmarks/bookmarks_ui.cc
+index bdd0ef3..aa200ac 100644
+--- a/chrome/browser/ui/webui/bookmarks/bookmarks_ui.cc
++++ b/chrome/browser/ui/webui/bookmarks/bookmarks_ui.cc
+@@ -15,6 +15,7 @@
+ #include "chrome/browser/ui/bookmarks/bookmarks_service_feature.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/phone/phone_pages.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/webui/bookmarks/bookmarks_message_handler.h"
+ #include "chrome/browser/ui/webui/favicon_source.h"
+@@ -194,6 +195,7 @@ BookmarksUI::BookmarksUI(content::WebUI* web_ui)
+   Profile* profile = Profile::FromWebUI(web_ui);
+   auto* source = CreateAndAddBookmarksUIHTMLSource(profile);
+   ManagedUIHandler::Initialize(web_ui, source);
++  UsePhonePages(web_ui, source);
+ 
+   content::URLDataSource::Add(
+       profile, std::make_unique<FaviconSource>(
+diff --git a/chrome/browser/ui/webui/downloads/BUILD.gn b/chrome/browser/ui/webui/downloads/BUILD.gn
+index e2dd9d3..54e83b7 100644
+--- a/chrome/browser/ui/webui/downloads/BUILD.gn
++++ b/chrome/browser/ui/webui/downloads/BUILD.gn
+@@ -30,6 +30,7 @@ source_set("downloads") {
+   deps = [
+     ":mojo_bindings",
+     "//base",
++    "//chrome/browser/ui/phone:phone_pages",
+     "//chrome/browser:defaults",
+     "//chrome/browser:primitives",
+     "//chrome/browser/download",
+diff --git a/chrome/browser/ui/webui/downloads/downloads_ui.cc b/chrome/browser/ui/webui/downloads/downloads_ui.cc
+index de212cd..d48ca41 100644
+--- a/chrome/browser/ui/webui/downloads/downloads_ui.cc
++++ b/chrome/browser/ui/webui/downloads/downloads_ui.cc
+@@ -22,6 +22,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager.h"
+ #include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager_factory.h"
++#include "chrome/browser/ui/phone/phone_pages.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/webui/downloads/downloads.mojom.h"
+ #include "chrome/browser/ui/webui/downloads/downloads_dom_handler.h"
+@@ -280,6 +281,7 @@ DownloadsUI::DownloadsUI(content::WebUI* web_ui)
+   // Set up the chrome://downloads/ source.
+   content::WebUIDataSource* source = CreateAndAddDownloadsUIHTMLSource(profile);
+   ManagedUIHandler::Initialize(web_ui, source);
++  UsePhonePages(web_ui, source);
+   content::URLDataSource::Add(profile, std::make_unique<ThemeSource>(profile));
+ 
+   base::UmaHistogramEnumeration(
+diff --git a/chrome/browser/ui/webui/history/BUILD.gn b/chrome/browser/ui/webui/history/BUILD.gn
+index fa7d54d..5abcae5 100644
+--- a/chrome/browser/ui/webui/history/BUILD.gn
++++ b/chrome/browser/ui/webui/history/BUILD.gn
+@@ -40,6 +40,7 @@ source_set("history") {
+     "//chrome/browser/signin",
+     "//chrome/browser/supervised_user",
+     "//chrome/browser/sync",
++    "//chrome/browser/ui/phone:phone_pages",
+     "//chrome/browser/ui:browser_element_identifiers",
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui:url_identity",
+diff --git a/chrome/browser/ui/webui/history/history_ui.cc b/chrome/browser/ui/webui/history/history_ui.cc
+index 42ef2a2..9bb175f 100644
+--- a/chrome/browser/ui/webui/history/history_ui.cc
++++ b/chrome/browser/ui/webui/history/history_ui.cc
+@@ -22,6 +22,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_avatar_icon_util.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
++#include "chrome/browser/ui/phone/phone_pages.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/webui/cr_components/history/history_util.h"
+ #include "chrome/browser/ui/webui/history/browsing_history_handler.h"
+@@ -199,6 +200,7 @@ HistoryUI::HistoryUI(content::WebUI* web_ui)
+   content::WebUIDataSource* data_source =
+       CreateAndAddHistoryUIHTMLSource(profile);
+   history::InitializePlatformHandlers(web_ui, data_source);
++  UsePhonePages(web_ui, data_source);
+   history::InitializePlatformRegistrars(
+       pref_change_registrar_, profile,
+       base::BindRepeating(&HistoryUI::UpdateDataSource,
+diff --git a/chrome/browser/ui/webui/password_manager/BUILD.gn b/chrome/browser/ui/webui/password_manager/BUILD.gn
+index 1909069..010416c 100644
+--- a/chrome/browser/ui/webui/password_manager/BUILD.gn
++++ b/chrome/browser/ui/webui/password_manager/BUILD.gn
+@@ -148,6 +148,7 @@ source_set("password_manager_ui") {
+     ":notification_cards_handler",
+     "//base",
+     "//chrome/app/theme:chrome_unscaled_resources_grit",
++    "//chrome/browser/ui/phone:phone_pages",
+     "//chrome/browser:browser_process_platform_part",
+     "//chrome/browser/extensions",
+     "//chrome/browser/password_manager",
+diff --git a/chrome/browser/ui/webui/password_manager/password_manager_ui.cc b/chrome/browser/ui/webui/password_manager/password_manager_ui.cc
+index 8588836..f1add88 100644
+--- a/chrome/browser/ui/webui/password_manager/password_manager_ui.cc
++++ b/chrome/browser/ui/webui/password_manager/password_manager_ui.cc
+@@ -16,6 +16,7 @@
+ #include "chrome/browser/password_manager/password_change/features.h"
+ #include "chrome/browser/password_manager/password_change_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/phone/phone_pages.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/webui/extension_control_handler.h"
+ #include "chrome/browser/ui/webui/favicon_source.h"
+@@ -850,6 +851,7 @@ PasswordManagerUI::PasswordManagerUI(content::WebUI* web_ui)
+   policy_indicator::AddLocalizedStrings(source);
+   AddPluralStrings(web_ui);
+   ManagedUIHandler::Initialize(web_ui, source);
++  UsePhonePages(web_ui, source);
+   content::URLDataSource::Add(profile,
+                               std::make_unique<SanitizedImageSource>(profile));
+ 
+diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
+index dc555bf..dc134f3 100644
+--- a/chrome/browser/ui/webui/settings/BUILD.gn
++++ b/chrome/browser/ui/webui/settings/BUILD.gn
+@@ -227,6 +227,7 @@ source_set("impl") {
+     "//chrome/app:command_ids",
+     "//chrome/app:generated_resources",
+     "//chrome/app/vector_icons",
++    "//chrome/browser/ui/phone:phone_pages",
+     "//chrome/browser:browser_features",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:browser_process_platform_part",
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index 3938ab6..986a005 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -52,6 +52,7 @@
+ #include "chrome/browser/ui/hats/hats_service_factory.h"
+ #include "chrome/browser/ui/managed_ui.h"
+ #include "chrome/browser/ui/passwords/ui_utils.h"
++#include "chrome/browser/ui/phone/phone_pages.h"
+ #include "chrome/browser/ui/toasts/toast_features.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/webui/batch_upload_promo/batch_upload_promo_handler.h"
+@@ -743,6 +744,7 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+                universal_optout::prefs::kUniversalOptOutEnabled) ||
+            (universal_optout_service &&
+             universal_optout_service->IsEligible())));
++  UsePhonePages(web_ui, html_source);
+ 
+   ui::TrackedElementHandlerDocumentSingleton::Register(
+       this, std::vector<ui::ElementIdentifier>{

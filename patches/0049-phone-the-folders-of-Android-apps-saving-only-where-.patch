@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 16:53:15 +0200
+Subject: [PATCH] phone: the folders of Android apps; saving only where it can
+ be written
+
+
+diff --git a/chrome/browser/ui/views/phone/phone_files.cc b/chrome/browser/ui/views/phone/phone_files.cc
+index 011d7bb..9d86a82 100644
+--- a/chrome/browser/ui/views/phone/phone_files.cc
++++ b/chrome/browser/ui/views/phone/phone_files.cc
+@@ -117,13 +117,16 @@ std::vector<PhoneFiles::File> ListSorted(const PhoneFiles::Options& options,
+   return files;
+ }
+ 
+-std::vector<PhoneFiles::File> ListPlaces() {
++// `to_save`: only those that a download can be written to.
++std::vector<PhoneFiles::File> ListPlaces(bool to_save) {
+   std::vector<PhoneFiles::File> places;
+-  auto add = [&places](const base::FilePath& path) {
++  auto add = [&places, to_save](const base::FilePath& path,
++                                std::string name = std::string()) {
+     // The home folder stands in for one that does not exist.
+     if (path != base::GetHomeDir() && base::DirectoryExists(path) &&
+-        base::PathIsReadable(path)) {
+-      places.push_back({path, /*is_folder=*/true});
++        base::PathIsReadable(path) &&
++        (!to_save || base::PathIsWritable(path))) {
++      places.push_back({.path = path, .is_folder = true, .name = name});
+     }
+   };
+   for (const int key : {static_cast<int>(chrome::DIR_DEFAULT_DOWNLOADS),
+@@ -136,6 +139,16 @@ std::vector<PhoneFiles::File> ListPlaces() {
+       add(path);
+     }
+   }
++  // What Android apps have saved. Their folders have the names of ours.
++  static constexpr std::pair<const char*, const char*> kAndroid[] = {
++      {"Download", "Android Downloads"},
++      {"Pictures", "Android Pictures"},
++      {"DCIM", "Android Camera"},
++      {"Movies", "Android Videos"},
++  };
++  for (const auto& [folder, name] : kAndroid) {
++    add(base::GetHomeDir().Append("android_storage").Append(folder), name);
++  }
+   // Memory cards and what is plugged in.
+   const base::FilePath media =
+       base::FilePath("/run/media").Append(base::GetHomeDir().BaseName());
+@@ -149,7 +162,7 @@ std::vector<PhoneFiles::File> ListPlaces() {
+ 
+ std::vector<PhoneFiles::File> ListPhotos(const PhoneFiles::Options& options) {
+   std::vector<PhoneFiles::File> photos;
+-  for (const PhoneFiles::File& place : ListPlaces()) {
++  for (const PhoneFiles::File& place : ListPlaces(/*to_save=*/false)) {
+     std::vector<base::FilePath> folders = {place.path};
+     while (!folders.empty()) {
+       const base::FilePath folder = std::move(folders.back());
+@@ -222,6 +235,7 @@ class PhoneFileDialog : public ui::SelectFileDialog {
+     options.multiple = type == SELECT_OPEN_MULTI_FILE;
+     options.folder = type == SELECT_FOLDER || type == SELECT_UPLOAD_FOLDER ||
+                      type == SELECT_EXISTING_FOLDER;
++    options.to_save = options.folder && type != SELECT_UPLOAD_FOLDER;
+     std::vector<std::string> extensions;
+     for (const auto& kind : file_types
+                                 ? file_types->extensions
+@@ -409,7 +423,7 @@ void PhoneFiles::Open(int id) {
+   base::OnceCallback<std::vector<File>()> list;
+   std::string title;
+   if (id == kPlaces) {
+-    list = base::BindOnce(&ListPlaces);
++    list = base::BindOnce(&ListPlaces, options_.to_save);
+   } else if (id == kPhotos) {
+     list = base::BindOnce(&ListPhotos, options_);
+   } else if (const File* const folder = Find(id); folder && folder->is_folder) {
+@@ -437,7 +451,9 @@ void PhoneFiles::OnListed(int id, std::string title, std::vector<File> files) {
+     last_id += is_new;
+     entries.Append(base::DictValue()
+                        .Set("id", it->second)
+-                       .Set("name", file.path.BaseName().AsUTF8Unsafe())
++                       .Set("name", file.name.empty()
++                                        ? file.path.BaseName().AsUTF8Unsafe()
++                                        : file.name)
+                        .Set("type", GetExtension(file.path))
+                        .Set("kind", GetKind(file))
+                        .Set("size", static_cast<double>(file.size))
+diff --git a/chrome/browser/ui/views/phone/phone_files.h b/chrome/browser/ui/views/phone/phone_files.h
+index 2b7d7d1..1f4d81f 100644
+--- a/chrome/browser/ui/views/phone/phone_files.h
++++ b/chrome/browser/ui/views/phone/phone_files.h
+@@ -30,6 +30,8 @@ class PhoneFiles {
+     bool multiple = false;
+     // A folder is wanted, not a file.
+     bool folder = false;
++    // The folder is one to save in: only those that can be written to.
++    bool to_save = false;
+     // In lower case and without a dot. Empty: any file.
+     base::flat_set<std::string> extensions;
+   };
+@@ -38,6 +40,8 @@ class PhoneFiles {
+     bool is_folder = false;
+     int64_t size = 0;
+     base::Time time;
++    // In the place of the folder's own name, if not empty.
++    std::string name;
+   };
+   // Empty if nothing was chosen.
+   using Callback = base::OnceCallback<void(std::vector<base::FilePath>)>;

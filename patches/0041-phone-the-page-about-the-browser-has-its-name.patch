@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 19:23:48 +0200
+Subject: [PATCH] phone: the page about the browser has its name
+
+
+diff --git a/chrome/browser/resources/phone/settings.js b/chrome/browser/resources/phone/settings.js
+index a2e4753..8e2730a 100644
+--- a/chrome/browser/resources/phone/settings.js
++++ b/chrome/browser/resources/phone/settings.js
+@@ -69,7 +69,7 @@ async function main() {
+       heading('This Browser'),
+       card(
+           to('/services', 'refresh', 'Helium Services'),
+-          to('/help', 'info-circle', 'About Helium')),
++          to('/help', 'info-circle', 'About Sharan Browser')),
+     ],
+   };
+ }
+@@ -889,7 +889,7 @@ async function services() {
+ 
+ async function about() {
+   const info = await ask('phonePage');
+-  return page('About Helium', [
++  return page('About Sharan Browser', [
+     card(
+         info.package && row({title: 'Sharan Browser', value: info.package}),
+         row({title: 'Helium', value: info.version}),

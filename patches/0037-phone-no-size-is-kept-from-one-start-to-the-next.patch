@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 17:59:26 +0200
+Subject: [PATCH] phone: no size is kept from one start to the next
+
+
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index 5e47f9d..4a75e6e 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -4864,6 +4864,9 @@ std::string BrowserView::GetWindowName() const {
+ }
+ 
+ bool BrowserView::ShouldSaveWindowPlacement() const {
++  if (phone_ui::IsEnabled()) {
++    return false;  // The home screen decides, anew at each start.
++  }
+   // If IsFullscreen() is true, we've just changed into fullscreen mode, and
+   // we're catching the going-into-fullscreen sizing and positioning calls,
+   // which we want to ignore.
+@@ -4892,6 +4895,13 @@ bool BrowserView::GetSavedWindowPlacement(
+     const views::Widget* widget,
+     gfx::Rect* bounds,
+     ui::mojom::WindowShowState* show_state) const {
++  if (phone_ui::IsEnabled()) {
++    // Not what an earlier version or a session has kept: the phone may have
++    // been held another way.
++    *bounds = display::Screen::Get()->GetPrimaryDisplay().work_area();
++    *show_state = ui::mojom::WindowShowState::kMaximized;
++    return true;
++  }
+   chrome::GetSavedWindowBoundsAndShowState(browser_.get(), bounds, show_state);
+   // TODO(crbug.com/40092782): Generalize this code for app and non-app popups?
+   if (chrome::SavedBoundsAreContentBounds(browser_.get()) &&

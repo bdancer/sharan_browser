@@ -1,0 +1,539 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 11:38:57 +0200
+Subject: [PATCH] phone: full screen without the Esc bubble, a swipe down
+ leaves it, the display stays on
+
+
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index 5d728de..a3c6da7 100644
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -907,6 +907,7 @@ source_set("browser_view") {
+     "//chrome/browser/ui/views/page_action",
+     "//chrome/browser/ui/views/permissions/chip",
+     "//chrome/browser/ui/views/phone:phone_bar_slide",
++    "//chrome/browser/ui/views/phone:phone_full_screen",
+     "//chrome/browser/ui/views/profiles:avatar_toolbar_button",
+     "//chrome/browser/ui/views/profiles:profile_menu_coordinator",
+     "//chrome/browser/ui/views/send_tab_to_self",
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index 7270c37..b871995 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -216,6 +216,7 @@
+ #include "chrome/browser/ui/views/page_action/page_action_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_view.h"
+ #include "chrome/browser/ui/views/phone/phone_bar_slide.h"
++#include "chrome/browser/ui/views/phone/phone_full_screen.h"
+ #include "chrome/browser/ui/views/profiles/avatar_toolbar_button.h"
+ #include "chrome/browser/ui/views/profiles/profile_menu_coordinator.h"
+ #include "chrome/browser/ui/views/sharing/sharing_dialog_view.h"
+@@ -831,6 +832,18 @@ class BrowserView::ExclusiveAccessContextImpl
+     if (base::CommandLine::ForCurrentProcess()->HasSwitch("hide-fullscreen-exit-ui")) {
+       return;
+     }
++    if (phone_ui::IsEnabled()) {
++      // There is no Esc key that the bubble could name.
++      if (first_hide_callback) {
++        std::move(first_hide_callback)
++            .Run(ExclusiveAccessBubbleHideReason::kNotShown);
++      }
++      if (browser_view_->phone_full_screen_ &&
++          params.type != EXCLUSIVE_ACCESS_BUBBLE_TYPE_NONE) {
++        browser_view_->phone_full_screen_->ShowHint();
++      }
++      return;
++    }
+     // Whether we should remove the bubble if it exists, or not show the bubble.
+     // TODO(jamescook): Figure out what to do with mouse-lock.
+     bool should_close_bubble = false;
+@@ -5037,6 +5050,10 @@ void BrowserView::OnWidgetActivationChanged(views::Widget* widget,
+     UpdateZenModeReveal(/*reveal_top=*/false, /*reveal_side=*/false);
+   }
+ 
++  if (!active && phone_full_screen_) {
++    phone_full_screen_->OnDeactivated();
++  }
++
+   ExtensionKeybindingRegistryViews::From(browser_)->OnHostActivationChanged(
+       active);
+ 
+@@ -6456,6 +6473,10 @@ int BrowserView::GetClientAreaTop() {
+ }
+ 
+ void BrowserView::PrepareFullscreen(bool fullscreen) {
++  phone_full_screen_ =
++      fullscreen && phone_ui::IsEnabled()
++          ? std::make_unique<PhoneFullScreen>(browser(), GetNativeWindow())
++          : nullptr;
+   if (top_controls_slide_controller_) {
+     top_controls_slide_controller_->OnBrowserFullscreenStateWillChange(
+         fullscreen);
+diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/views/frame/browser_view.h
+index 43c9bba..bbd2a44 100644
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -96,6 +96,7 @@ class HeliumLayoutStateController;
+ class InfoBarContainerView;
+ class LocationBarView;
+ class MultiContentsView;
++class PhoneFullScreen;
+ class OrganizerTrayView;
+ class ScrimView;
+ class SidePanel;
+@@ -1418,6 +1419,9 @@ class BrowserView : public BrowserWindow,
+   // This is non-null on Chrome OS only.
+   std::unique_ptr<TopControlsSlideController> top_controls_slide_controller_;
+ 
++  // Only with --phone-ui and in full screen.
++  std::unique_ptr<PhoneFullScreen> phone_full_screen_;
++
+   // Used to allow a single layout operation once the top controls slide
+   // behavior starts. This needed since sliding the top controls and the page
+   // contents is done using layer transform. A layout operation while sliding is
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index 9040e43..5ec2fbf 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -25,6 +25,7 @@ source_set("phone_bar") {
+     "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//content/public/browser",
++    "//skia",
+     "//ui/accessibility:ax_enums_mojo",
+     "//ui/aura",
+     "//ui/compositor",
+@@ -156,3 +157,31 @@ source_set("phone_bar_slide") {
+     "//ui/gfx/geometry",
+   ]
+ }
++
++source_set("phone_full_screen") {
++  sources = [
++    "phone_full_screen.cc",
++    "phone_full_screen.h",
++  ]
++  public_deps = [
++    "//base",
++    "//content/public/browser",
++    "//ui/compositor",
++    "//ui/events",
++    "//ui/gfx/geometry",
++  ]
++  deps = [
++    "//cc/paint",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/phone:phone_theme",
++    "//chrome/browser/ui/phone:phone_ui",
++    "//chrome/browser/ui/tabs:tab_strip",
++    "//third_party/blink/public/common",
++    "//third_party/blink/public/mojom:mojom_platform_shared",
++    "//ui/aura",
++    "//ui/gfx",
++    "//ui/wm/public",
++    "//url",
++  ]
++}
+diff --git a/chrome/browser/ui/views/phone/phone_full_screen.cc b/chrome/browser/ui/views/phone/phone_full_screen.cc
+new file mode 100644
+index 0000000..1054e24
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_full_screen.cc
+@@ -0,0 +1,241 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_full_screen.h"
++
++#include <algorithm>
++#include <cmath>
++#include <memory>
++#include <string>
++
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/supports_user_data.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "cc/paint/paint_flags.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/phone/phone_theme.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/browser/web_contents.h"
++#include "third_party/blink/public/common/input/web_input_event.h"
++#include "third_party/blink/public/mojom/input/input_event_result.mojom-shared.h"
++#include "ui/aura/window.h"
++#include "ui/compositor/paint_recorder.h"
++#include "ui/compositor/scoped_layer_animation_settings.h"
++#include "ui/events/event.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/font_list.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/geometry/vector2d_f.h"
++#include "ui/wm/public/activation_client.h"
++#include "url/origin.h"
++
++namespace {
++
++constexpr char16_t kHint[] = u"Swipe Down to Exit Full Screen";
++constexpr base::TimeDelta kHintTime = base::Seconds(2);
++constexpr base::TimeDelta kHintFade = base::Milliseconds(250);
++
++// In DIPs.
++constexpr int kHintHeight = 44;
++constexpr int kHintPadding = 20;
++constexpr int kHintFontSize = 15;
++constexpr float kSwipe = 90;
++// A swipe from above here is never the page's.
++constexpr float kTop = 120;
++
++const void* const kHintKey = &kHintKey;
++
++// The website in a tab that had the hint last.
++struct HintShown : base::SupportsUserData::Data {
++  explicit HintShown(const url::Origin& origin) : origin(origin) {}
++  const url::Origin origin;
++};
++
++gfx::FontList HintFont() {
++  const gfx::FontList font;
++  return font.DeriveWithSizeDelta(kHintFontSize - font.GetFontSize());
++}
++
++}  // namespace
++
++PhoneFullScreen::PhoneFullScreen(BrowserWindowInterface* browser,
++                                 aura::Window* window)
++    : browser_(browser), window_(window) {
++  window_->AddPreTargetHandler(this);
++  hint_.set_delegate(this);
++  hint_.SetFillsBoundsOpaquely(false);
++  hint_.SetOpacity(0);
++}
++
++PhoneFullScreen::~PhoneFullScreen() {
++  StopListening();
++  window_->RemovePreTargetHandler(this);
++}
++
++void PhoneFullScreen::ShowHint() {
++  content::WebContents* const contents =
++      browser_->GetTabStripModel()->GetActiveWebContents();
++  if (!contents) {
++    return;
++  }
++  const url::Origin& origin =
++      contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
++  const auto* const shown =
++      static_cast<HintShown*>(contents->GetUserData(kHintKey));
++  if (shown && shown->origin == origin) {
++    return;
++  }
++  contents->SetUserData(kHintKey, std::make_unique<HintShown>(origin));
++
++  const gfx::Size size(
++      gfx::Canvas::GetStringWidth(kHint, HintFont()) + 2 * kHintPadding,
++      kHintHeight);
++  hint_.SetBounds(
++      gfx::Rect(gfx::Point((window_->bounds().width() - size.width()) / 2,
++                           phone_ui::SafeTop()),
++                size));
++  window_->layer()->Add(&hint_);
++  window_->layer()->StackAtTop(&hint_);
++  hint_.SchedulePaint(gfx::Rect(size));
++  FadeHint(1);
++  hint_timer_.Start(
++      FROM_HERE, kHintTime,
++      base::BindOnce(&PhoneFullScreen::FadeHint, base::Unretained(this), 0));
++}
++
++void PhoneFullScreen::OnDeactivated() {
++  // Later: it may be a dialog in this window that is active then.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&PhoneFullScreen::LeaveIfInactive,
++                                weak_factory_.GetWeakPtr()));
++}
++
++void PhoneFullScreen::OnTouchEvent(ui::TouchEvent* event) {
++  const gfx::PointF at = event->root_location_f();
++  switch (event->type()) {
++    case ui::EventType::kTouchPressed:
++      // A second finger is a pinch.
++      if (start_) {
++        start_.reset();
++        StopListening();
++        return;
++      }
++      // Any number: Sailfish's compositor does not count from 0.
++      finger_ = event->pointer_details().id;
++      start_ = at;
++      used_by_page_ = false;
++      StartListening();
++      return;
++    case ui::EventType::kTouchReleased: {
++      if (!start_ || event->pointer_details().id != finger_) {
++        return;
++      }
++      StopListening();
++      const gfx::Vector2dF way = at - *start_;
++      if (way.y() >= kSwipe && way.y() > 2 * std::abs(way.x()) &&
++          (start_->y() < kTop || !used_by_page_)) {
++        // This object goes with full screen.
++        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++            FROM_HERE, base::BindOnce(&PhoneFullScreen::Leave,
++                                      weak_factory_.GetWeakPtr()));
++      }
++      start_.reset();
++      return;
++    }
++    case ui::EventType::kTouchCancelled:
++      StopListening();
++      start_.reset();
++      return;
++    default:
++      return;
++  }
++}
++
++void PhoneFullScreen::OnPaintLayer(const ui::PaintContext& context) {
++  const PhoneColors& colors =
++      GetPhoneColors(browser_->GetProfile()->IsOffTheRecord());
++  const gfx::Size size = hint_.size();
++  ui::PaintRecorder recorder(context, size);
++  cc::PaintFlags flags;
++  flags.setAntiAlias(true);
++  flags.setColor(colors.pill);
++  recorder.canvas()->DrawRoundRect(gfx::RectF(size), size.height() / 2.f,
++                                   flags);
++  recorder.canvas()->DrawStringRectWithFlags(
++      kHint, HintFont(), colors.text, gfx::Rect(size),
++      gfx::Canvas::TEXT_ALIGN_CENTER | gfx::Canvas::NO_SUBPIXEL_RENDERING);
++}
++
++void PhoneFullScreen::OnInputEventAck(
++    const content::RenderWidgetHost& host,
++    blink::mojom::InputEventResultSource source,
++    blink::mojom::InputEventResultState state,
++    const blink::WebInputEvent& event) {
++  if (state == blink::mojom::InputEventResultState::kConsumed &&
++      (blink::WebInputEvent::IsTouchEventType(event.GetType()) ||
++       event.GetType() == blink::WebInputEvent::Type::kGestureScrollUpdate)) {
++    used_by_page_ = true;
++  }
++}
++
++void PhoneFullScreen::StartListening() {
++  content::WebContents* const contents =
++      browser_->GetTabStripModel()->GetActiveWebContents();
++  if (!contents) {
++    return;
++  }
++  contents->GetPrimaryMainFrame()->ForEachRenderFrameHost(
++      [this](content::RenderFrameHost* frame) {
++        content::RenderWidgetHost* const host = frame->GetRenderWidgetHost();
++        const std::pair<int, int> id(host->GetProcess()->GetDeprecatedID(),
++                                     host->GetRoutingID());
++        if (!std::ranges::contains(listened_, id)) {
++          host->AddInputEventObserver(this);
++          listened_.push_back(id);
++        }
++      });
++}
++
++void PhoneFullScreen::StopListening() {
++  for (const auto& [process, id] : listened_) {
++    if (auto* const host = content::RenderWidgetHost::FromID(process, id)) {
++      host->RemoveInputEventObserver(this);
++    }
++  }
++  listened_.clear();
++}
++
++void PhoneFullScreen::Leave() {
++  // What the Esc key does. ExclusiveAccessManager::ExitExclusiveAccess() tells
++  // the page only when the compositor has answered, and Sailfish's does not.
++  // A website that had the whole height already keeps its size.
++  // Nothing after this: it is the end of this object.
++  if (content::WebContents* const contents =
++          browser_->GetTabStripModel()->GetActiveWebContents()) {
++    contents->ExitFullscreen(/*will_cause_resize=*/false);
++  }
++}
++
++void PhoneFullScreen::LeaveIfInactive() {
++  aura::Window* const root = window_->GetRootWindow();
++  const wm::ActivationClient* const client =
++      root ? wm::GetActivationClient(root) : nullptr;
++  if (client && !client->GetActiveWindow()) {
++    Leave();
++  }
++}
++
++void PhoneFullScreen::FadeHint(float opacity) {
++  ui::ScopedLayerAnimationSettings animation(hint_.GetAnimator());
++  animation.SetTransitionDuration(kHintFade);
++  hint_.SetOpacity(opacity);
++}
+diff --git a/chrome/browser/ui/views/phone/phone_full_screen.h b/chrome/browser/ui/views/phone/phone_full_screen.h
+new file mode 100644
+index 0000000..f138043
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_full_screen.h
+@@ -0,0 +1,84 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_FULL_SCREEN_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_FULL_SCREEN_H_
++
++#include <optional>
++#include <utility>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/timer/timer.h"
++#include "content/public/browser/render_widget_host.h"
++#include "ui/compositor/layer_delegate.h"
++#include "ui/compositor/layer_textured.h"
++#include "ui/events/event_handler.h"
++#include "ui/events/pointer_details.h"
++#include "ui/events/types/event_type.h"
++#include "ui/gfx/geometry/point_f.h"
++
++class BrowserWindowInterface;
++
++namespace aura {
++class Window;
++}
++
++// Lives as long as a window is in full screen. A phone has no Esc key: a swipe
++// down leaves full screen, whatever the page does. A page that uses the finger
++// itself (a game, a list) keeps its swipes, except those from the upper edge.
++//
++// In place of Chromium's bubble, which names the Esc key.
++class PhoneFullScreen : public ui::EventHandler,
++                        public ui::LayerDelegate,
++                        public content::RenderWidgetHost::InputEventObserver {
++ public:
++  PhoneFullScreen(BrowserWindowInterface* browser, aura::Window* window);
++  ~PhoneFullScreen() override;
++
++  // For a page in full screen, once for each website in a tab.
++  void ShowHint();
++
++  // Full screen ends when the user goes to the home screen.
++  void OnDeactivated();
++
++  // ui::EventHandler:
++  void OnTouchEvent(ui::TouchEvent* event) override;
++
++  // ui::LayerDelegate:
++  void OnPaintLayer(const ui::PaintContext& context) override;
++  void OnDeviceScaleFactorChanged(float old_scale, float new_scale) override {}
++
++  // content::RenderWidgetHost::InputEventObserver:
++  void OnInputEventAck(const content::RenderWidgetHost& host,
++                       blink::mojom::InputEventResultSource source,
++                       blink::mojom::InputEventResultState state,
++                       const blink::WebInputEvent& event) override;
++
++ private:
++  // Listen to what the page, and the pages in it, do with a touch.
++  void StartListening();
++  void StopListening();
++
++  void Leave();
++  void LeaveIfInactive();
++  void FadeHint(float opacity);
++
++  const raw_ptr<BrowserWindowInterface> browser_;
++  const raw_ptr<aura::Window> window_;
++
++  // Of the only finger on the screen.
++  std::optional<gfx::PointF> start_;
++  ui::PointerId finger_ = 0;
++  bool used_by_page_ = false;
++  // The IDs of their processes and their own.
++  std::vector<std::pair<int, int>> listened_;
++
++  ui::LayerTextured hint_;
++  base::OneShotTimer hint_timer_;
++  base::WeakPtrFactory<PhoneFullScreen> weak_factory_{this};
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_FULL_SCREEN_H_
+diff --git a/services/device/wake_lock/power_save_blocker/power_save_blocker_linux.cc b/services/device/wake_lock/power_save_blocker/power_save_blocker_linux.cc
+index efbd699..25dcd0b 100644
+--- a/services/device/wake_lock/power_save_blocker/power_save_blocker_linux.cc
++++ b/services/device/wake_lock/power_save_blocker/power_save_blocker_linux.cc
+@@ -29,6 +29,8 @@
+ #include "base/no_destructor.h"
+ #include "base/sequence_checker.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
+ #include "components/dbus/thread_linux/dbus_thread_linux.h"
+ #include "components/dbus/utils/name_has_owner.h"
+ #include "components/dbus/utils/variant.h"
+@@ -421,11 +423,41 @@ class PowerSaveBlocker::Delegate {
+       if (auto* const screen = display::Screen::Get()) {
+         screen_saver_suspender_ = screen->SuspendScreenSaver();
+       }
++      KeepSailfishDisplayOn();
+     } else {
+       screen_saver_suspender_.reset();
++      if (sailfish_timer_.IsRunning()) {
++        sailfish_timer_.Stop();
++        CallSailfish("req_display_cancel_blanking_pause", base::DoNothing());
++      }
+     }
+   }
+ 
++  // Sailfish OS has none of the interfaces above. Its mode control entity keeps
++  // the display on for a minute each time that it is asked to.
++  void KeepSailfishDisplayOn() {
++    CallSailfish("req_display_blanking_pause",
++                 base::BindOnce(&Delegate::OnSailfishDisplayKeptOn,
++                                weak_ptr_factory_.GetWeakPtr()));
++  }
++
++  void OnSailfishDisplayKeptOn(dbus::Response* response) {
++    if (response) {
++      sailfish_timer_.Start(FROM_HERE, base::Seconds(50), this,
++                            &Delegate::KeepSailfishDisplayOn);
++    }
++  }
++
++  void CallSailfish(const char* method,
++                    dbus::ObjectProxy::ResponseCallback callback) {
++    dbus::MethodCall call("com.nokia.mce.request", method);
++    dbus_thread_linux::GetSharedSystemBus()
++        ->GetObjectProxy("com.nokia.mce",
++                         dbus::ObjectPath("/com/nokia/mce/request"))
++        ->CallMethod(&call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
++                     std::move(callback));
++  }
++
+   const mojom::WakeLockType type_;
+   const std::string description_;
+ 
+@@ -438,6 +470,8 @@ class PowerSaveBlocker::Delegate {
+   std::unique_ptr<display::Screen::ScreenSaverSuspender>
+       screen_saver_suspender_;
+ 
++  base::OneShotTimer sailfish_timer_;
++
+   base::flat_map<DBusApi, bool> api_availability_cache_;
+ 
+   // The portal's Inhibit() request. Destroying it releases the inhibition.

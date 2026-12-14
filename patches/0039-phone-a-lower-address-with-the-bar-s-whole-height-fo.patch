@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 18:17:54 +0200
+Subject: [PATCH] phone: a lower address, with the bar's whole height for the
+ finger; the shell's edge is wider
+
+
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+index 06eaa5e..8635fc8 100644
+--- a/chrome/browser/ui/phone/phone_ui.h
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -20,16 +20,16 @@ namespace phone_ui {
+ // The address bar is at the bottom, unless this is given.
+ inline constexpr char kBarAtTopSwitch[] = "phone-bar-top";
+ 
+-inline constexpr int kPillHeight = 48;
++inline constexpr int kPillHeight = 40;
+ inline constexpr int kSuggestionHeight = 60;
+ inline constexpr int kButtonWidth = 44;
+ inline constexpr int kButtonGap = 4;
+-inline constexpr int kBarPadding = 8;
++inline constexpr int kBarPadding = 12;
+ inline constexpr int kBarSidePadding = 12;
+ // The widest dialog, for a screen of 413.
+ inline constexpr int kDialogWidth = 381;
+-// A swipe that starts this near to the lower edge belongs to the shell (36 px).
+-inline constexpr int kShellEdge = 15;
++// A swipe that starts this near to the lower edge is the shell's (101 px).
++inline constexpr int kShellEdge = 41;
+ // Nothing of ours is nearer to the notch than this.
+ inline constexpr int kNotchGap = 16;
+ 
+diff --git a/chrome/browser/ui/views/phone/phone_bar.cc b/chrome/browser/ui/views/phone/phone_bar.cc
+index 33b23fa..4f5248d 100644
+--- a/chrome/browser/ui/views/phone/phone_bar.cc
++++ b/chrome/browser/ui/views/phone/phone_bar.cc
+@@ -25,14 +25,44 @@
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/font.h"
+ #include "ui/gfx/font_list.h"
++#include "ui/gfx/geometry/outsets.h"
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/size_f.h"
+ #include "ui/gfx/platform_font.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/focus/focus_manager.h"
++#include "ui/views/view_targeter.h"
++#include "ui/views/view_targeter_delegate.h"
+ #include "ui/views/view_utils.h"
+ 
++namespace {
++
++class AddressTargeterDelegate : public views::ViewTargeterDelegate {
++ public:
++  // views::ViewTargeterDelegate:
++  bool DoesIntersectRect(const views::View* target,
++                         const gfx::Rect& rect) const override {
++    gfx::Rect bounds = target->GetLocalBounds();
++    bounds.Outset(gfx::Outsets::VH(phone_ui::kBarPadding, 0));
++    return bounds.Intersects(rect);
++  }
++  views::View* TargetForRect(views::View* root,
++                             const gfx::Rect& rect) override {
++    // As if the finger was at half the height.
++    return views::ViewTargeterDelegate::TargetForRect(
++        root,
++        gfx::Rect(rect.x(), root->height() / 2, rect.width(), /*height=*/1));
++  }
++};
++
++}  // namespace
++
++std::unique_ptr<views::ViewTargeter> CreatePhoneAddressTargeter() {
++  return std::make_unique<views::ViewTargeter>(
++      std::make_unique<AddressTargeterDelegate>());
++}
++
+ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+                                               const views::View* address,
+                                               const views::SizeBounds& bounds) {
+@@ -59,8 +89,10 @@ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+          views::IsViewClass<PhoneTabsButton>(child.child_view.get()))) {
+       right -= phone_ui::kButtonWidth;
+       child.visible = true;
++      // The finger has the paddings too.
+       child.bounds =
+-          gfx::Rect(right, y, phone_ui::kButtonWidth, phone_ui::kPillHeight);
++          gfx::Rect(right, y - phone_ui::kBarPadding, phone_ui::kButtonWidth,
++                    phone_ui::kPillHeight + 2 * phone_ui::kBarPadding);
+     }
+   }
+   for (views::ChildLayout& child : layout.child_layouts) {
+diff --git a/chrome/browser/ui/views/phone/phone_bar.h b/chrome/browser/ui/views/phone/phone_bar.h
+index 3fe9913..8c3fd12 100644
+--- a/chrome/browser/ui/views/phone/phone_bar.h
++++ b/chrome/browser/ui/views/phone/phone_bar.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_H_
+ #define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_H_
+ 
++#include <memory>
++
+ #include "base/memory/raw_ptr.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "chrome/browser/ui/views/phone/phone_bar_swipes.h"
+@@ -15,6 +17,10 @@
+ 
+ class BrowserWindowInterface;
+ 
++namespace views {
++class ViewTargeter;
++}
++
+ // The contents of the toolbar on a phone: the address, New Tab, the number of
+ // tabs, and the menu. All other children of the toolbar are hidden. While the
+ // address is edited, it has the whole width.
+@@ -22,6 +28,10 @@ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+                                               const views::View* address,
+                                               const views::SizeBounds& bounds);
+ 
++// For the address: a touch in the paddings of the bar above and below it
++// counts as well, also for what is in it.
++std::unique_ptr<views::ViewTargeter> CreatePhoneAddressTargeter();
++
+ // A box with the number of tabs in it.
+ class PhoneTabsButton : public ToolbarButton, public TabStripModelObserver {
+   METADATA_HEADER(PhoneTabsButton, ToolbarButton)
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.cc b/chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.cc
+index 6d5d7ea..29ddb16 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.cc
+@@ -9,6 +9,7 @@
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/color/chrome_color_provider_utils.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "components/user_education/common/user_education_class_properties.h"
+ #include "third_party/skia/include/core/SkColor.h"
+@@ -63,9 +64,10 @@ gfx::Insets GetToolbarInkDropInsets(const views::View* host_view) {
+   const gfx::Size host_size = host_view->size();
+   const int inkdrop_dimensions =
+       GetLayoutConstant(LayoutConstant::kLocationBarHeight);
++  const int inset = std::max(0, (host_size.height() - inkdrop_dimensions) / 2);
++  // On a phone the buttons are as high as the bar, but not wider.
+   gfx::Insets inkdrop_insets =
+-      margin_insets +
+-      gfx::Insets(std::max(0, (host_size.height() - inkdrop_dimensions) / 2));
++      margin_insets + gfx::Insets::VH(inset, phone_ui::IsEnabled() ? 0 : inset);
+ 
+   return inkdrop_insets;
+ }
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+index 9cc47b7..2058b4f 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -773,6 +773,7 @@ void ToolbarView::Init() {
+ 
+   if (phone_ui::IsEnabled()) {
+     AddChildView(std::make_unique<PhoneTabsButton>(browser_));
++    location_bar_view_->SetEventTargeter(CreatePhoneAddressTargeter());
+   }
+ 
+   // WebUI app menu button handles these internally, so no need to set these

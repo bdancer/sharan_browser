@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 18:13:40 +0200
+Subject: [PATCH] wayland: a window stays in full screen while the phone is
+ turned
+
+
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+index b331e8b..c031689 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -8,6 +8,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/logging.h"
+ #include "base/nix/xdg_util.h"
+ #include "base/numerics/safe_conversions.h"
+@@ -622,7 +623,13 @@ void WaylandToplevelWindow::HandleToplevelConfigureWithOrigin(
+   // kFullScreen immediately and sets fullscreen_sync_callback_. A configure
+   // sent before the compositor processed set_fullscreen does not mean
+   // fullscreen was exited.
+-  const bool is_pending_fullscreen = !!fullscreen_sync_callback_;
++  // Sailfish's compositor never says that a window is in full screen, also not
++  // when it gives it another size. It lasts until the browser ends it. The
++  // switch is chrome/common/phone/phone_switch.h.
++  const bool is_pending_fullscreen =
++      !!fullscreen_sync_callback_ ||
++      (applied_state().window_state == PlatformWindowState::kFullScreen &&
++       base::CommandLine::ForCurrentProcess()->HasSwitch("phone-ui"));
+ 
+   if (is_minimized || window_states.is_minimized) {
+     window_state = PlatformWindowState::kMinimized;

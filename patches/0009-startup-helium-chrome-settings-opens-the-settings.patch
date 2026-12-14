@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 15:27:43 +0200
+Subject: [PATCH] startup: `helium chrome://settings` opens the settings
+
+Off ChromeOS only the page that resets the settings could be given on the command
+line. The phone's own Settings app starts Helium this way.
+
+diff --git a/chrome/browser/ui/startup/url_util.cc b/chrome/browser/ui/startup/url_util.cc
+index 1ea5da4..2e177a0 100644
+--- a/chrome/browser/ui/startup/url_util.cc
++++ b/chrome/browser/ui/startup/url_util.cc
+@@ -52,8 +52,8 @@ bool ValidateLaunchUrlWebUnsafe(const GURL& url) {
+   }
+ 
+   bool url_points_to_an_approved_settings_page = false;
+-#if BUILDFLAG(IS_CHROMEOS)
+-  // In ChromeOS, allow any settings page to be specified on the command line.
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
++  // In ChromeOS and Linux, allow any settings page to be specified on the command line.
+   const GURL& origin_url =
+       url.SchemeIsFileSystem() && url.inner_url() ? *url.inner_url() : url;
+   url_points_to_an_approved_settings_page =
+@@ -67,7 +67,7 @@ bool ValidateLaunchUrlWebUnsafe(const GURL& url) {
+       GURL(chrome::kChromeUISettingsURL)
+           .Resolve(chrome::kResetProfileSettingsSubPage));
+   url_points_to_an_approved_settings_page = url == *kResetSettingsUrl;
+-#endif  // BUILDFLAG(IS_CHROMEOS)
++#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
+ 
+   bool url_scheme_is_chrome = false;
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)

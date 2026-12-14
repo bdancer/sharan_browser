@@ -1,0 +1,642 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 17:35:43 +0200
+Subject: [PATCH] phone: menus, dialogs and words for a finger and a phone
+
+
+diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
+index 82e473b..90a3694 100644
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -2068,13 +2068,13 @@
+         File too large
+       </message>
+       <message name="IDS_DOWNLOAD_INTERRUPTED_DESCRIPTION_FILE_TOO_LARGE" desc="Download page message: File too large.">
+-        The file is too large for your computer to handle. Sorry.
++        The file is too large for your phone to handle. Sorry.
+       </message>
+       <message name="IDS_DOWNLOAD_INTERRUPTED_STATUS_TEMPORARY_PROBLEM" desc="There was a problem saving the file.  Please try again later.">
+         System busy
+       </message>
+       <message name="IDS_DOWNLOAD_INTERRUPTED_DESCRIPTION_TEMPORARY_PROBLEM" desc="Download page message: Temporary problem.">
+-        Your computer is doing too many things right now.  Try again later.
++        Your phone is doing too many things right now.  Try again later.
+       </message>
+       <message name="IDS_DOWNLOAD_INTERRUPTED_STATUS_VIRUS" desc="This file contains a virus.  We recommend not downloading it.">
+         Virus detected
+@@ -2092,7 +2092,7 @@
+         Local download blocked
+       </message>
+       <message name="IDS_DOWNLOAD_INTERRUPTED_DESCRIPTION_BLOCKED" desc="Download page message: The download was blocked due to security policy on this machine.">
+-        Security settings on your computer blocked this file.
++        Security settings on your phone blocked this file.
+       </message>
+       <message name="IDS_DOWNLOAD_INTERRUPTED_STATUS_CONTENT_LENGTH_MISMATCH" desc="The download is incomplete as not all the data are received.">
+         File incomplete
+@@ -2268,7 +2268,7 @@
+       </if>
+       <if expr="not is_android">
+         <message name="IDS_PROMPT_DANGEROUS_DOWNLOAD" desc="Message shown to the user to validate the download of a dangerous file.">
+-          This type of file can harm your computer. Do you want to keep <ph name="FILE_NAME">$1<ex>malware.exe</ex></ph> anyway?
++          This type of file can harm your phone. Do you want to keep <ph name="FILE_NAME">$1<ex>malware.exe</ex></ph> anyway?
+         </message>
+         <message name="IDS_PROMPT_DANGEROUS_DOWNLOAD_EXTENSION" desc="Message shown to the user to validate the download of an extension file.">
+           Extensions, apps, and themes can harm your computer. Are you sure you want to continue?
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index e1d92fa..26ebf66 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -5177,6 +5177,9 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+         blink::mojom::PointerType::kPointerCoarseType;
+     web_prefs->available_hover_types = ui::HOVER_TYPE_NONE;
+     web_prefs->primary_hover_type = blink::mojom::HoverType::kHoverNone;
++    // Or a held link or picture is dragged, and its menu does not come.
++    web_prefs->touch_drag_drop_enabled = false;
++    web_prefs->touch_dragend_context_menu = false;
+   }
+ #endif
+ 
+diff --git a/chrome/browser/renderer_context_menu/BUILD.gn b/chrome/browser/renderer_context_menu/BUILD.gn
+index 691b776..340fdc2 100644
+--- a/chrome/browser/renderer_context_menu/BUILD.gn
++++ b/chrome/browser/renderer_context_menu/BUILD.gn
+@@ -161,6 +161,8 @@ source_set("impl") {
+       "//chrome/browser/ui/autofill",
+       "//chrome/browser/ui/browser_window",
+       "//chrome/browser/ui/lens",
++      "//chrome/browser/ui/phone:phone_ui",
++      "//chrome/browser/ui/phone:phone_words",
+       "//chrome/browser/ui/profiles",
+       "//chrome/browser/ui/qrcode_generator",
+       "//chrome/browser/ui/read_anything",
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index 2c91dae..7f54bf0 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -134,6 +134,8 @@
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/omnibox/omnibox_view.h"
+ #include "chrome/browser/ui/passwords/ui_utils.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/phone/phone_words.h"
+ #include "chrome/browser/ui/profiles/profile_colors_util.h"
+ #include "chrome/browser/ui/profiles/profile_view_utils.h"
+ #include "chrome/browser/ui/qrcode_generator/qrcode_generator_bubble_controller.h"
+@@ -1645,6 +1647,10 @@ void RenderViewContextMenu::InitMenu() {
+       AppendReadAnythingItem();
+     }
+   }
++
++  if (phone_ui::IsEnabled()) {
++    KeepPhoneItems(menu_model_);
++  }
+ }
+ 
+ Profile* RenderViewContextMenu::GetProfile() const {
+diff --git a/chrome/browser/ui/phone/BUILD.gn b/chrome/browser/ui/phone/BUILD.gn
+index b1f2319..70959f7 100644
+--- a/chrome/browser/ui/phone/BUILD.gn
++++ b/chrome/browser/ui/phone/BUILD.gn
+@@ -46,9 +46,13 @@ source_set("phone_page") {
+     "//skia",
+   ]
+   deps = [
++    ":phone_theme",
+     ":phone_ui",
++    "//chrome/browser:resources",
++    "//chrome/common:non_code_constants",
+     "//third_party/blink/public:blink_headers",
+     "//third_party/blink/public/mojom:mojom_platform",
++    "//ui/base",
+     "//ui/gfx/geometry",
+   ]
+ }
+@@ -86,3 +90,18 @@ source_set("phone_ui") {
+   public_deps = [ "//chrome/common/phone:switch" ]
+   deps = [ "//base" ]
+ }
++
++source_set("phone_words") {
++  sources = [
++    "phone_words.cc",
++    "phone_words.h",
++  ]
++  deps = [
++    "//base",
++    "//chrome/app:command_ids",
++    "//chrome/app:generated_resources",
++    "//components/strings:components_strings",
++    "//ui/base",
++    "//ui/menus",
++  ]
++}
+diff --git a/chrome/browser/ui/phone/phone_color_mixer.cc b/chrome/browser/ui/phone/phone_color_mixer.cc
+index bd2c173..7a2ece0 100644
+--- a/chrome/browser/ui/phone/phone_color_mixer.cc
++++ b/chrome/browser/ui/phone/phone_color_mixer.cc
+@@ -50,6 +50,17 @@ void AddPhoneColorMixer(ui::ColorProvider* provider,
+   mixer[ui::kColorDialogBackground] = {colors.bar};
+   mixer[ui::kColorDialogForeground] = {colors.text};
+   mixer[ui::kColorBubbleBackground] = {colors.bar};
++  mixer[ui::kColorButtonBackgroundTonal] = {colors.pill};
++  mixer[ui::kColorButtonForegroundTonal] = {colors.text};
++  mixer[ui::kColorButtonBorder] = {colors.pill};
++  mixer[ui::kColorButtonForeground] = {colors.text};
++  mixer[ui::kColorTextfieldBackground] = {colors.pill};
++  mixer[ui::kColorTextfieldForeground] = {colors.text};
++  mixer[ui::kColorTextfieldOutline] = {colors.pill};
++  mixer[ui::kColorComboboxBackground] = {colors.pill};
++  mixer[ui::kColorMenuBackground] = {colors.bar};
++  mixer[ui::kColorMenuItemForeground] = {colors.text};
++  mixer[ui::kColorMenuItemBackgroundSelected] = {colors.pill};
+   mixer[ui::kColorButtonBackgroundProminent] = {colors.accent};
+   mixer[ui::kColorButtonForegroundProminent] = {colors.on_accent};
+ }
+diff --git a/chrome/browser/ui/phone/phone_words.cc b/chrome/browser/ui/phone/phone_words.cc
+new file mode 100644
+index 0000000..588f9d1
+--- /dev/null
++++ b/chrome/browser/ui/phone/phone_words.cc
+@@ -0,0 +1,89 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/phone/phone_words.h"
++
++#include <string>
++#include <string_view>
++
++#include "base/containers/fixed_flat_map.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/strings/grit/components_strings.h"
++#include "ui/base/models/menu_model.h"
++#include "ui/base/resource/resource_bundle.h"
++#include "ui/menus/simple_menu_model.h"
++
++void UsePhoneWords() {
++  static constexpr std::pair<int, std::u16string_view> kWords[] = {
++      {IDS_DOWNLOAD_INTERRUPTED_DESCRIPTION_BLOCKED,
++       u"The phone's security settings blocked this file."},
++      {IDS_DOWNLOAD_INTERRUPTED_DESCRIPTION_FILE_TOO_LARGE,
++       u"The file is too large for this phone."},
++      {IDS_DOWNLOAD_INTERRUPTED_DESCRIPTION_TEMPORARY_PROBLEM,
++       u"The phone is busy. Try again later."},
++      {IDS_ERRORPAGES_SUGGESTION_RELOAD_REPOST_SUMMARY,
++       u"Reload to send the data again that this page needs."},
++      {IDS_ERRORPAGES_SUMMARY_NETWORK_IO_SUSPENDED, u"The phone was asleep."},
++      {IDS_FONT_ACCESS_PERMISSION_FRAGMENT, u"See the fonts on this phone"},
++      {IDS_GEOLOCATION_INFOBAR_TEXT, u"$1 wants to know your location"},
++      {IDS_REQUEST_LARGE_QUOTA_INFOBAR_TEXT,
++       u"$1 wants to keep a lot of data on this phone"},
++      {IDS_REQUEST_QUOTA_INFOBAR_TEXT, u"$1 wants to keep data on this phone"},
++  };
++  auto& texts = ui::ResourceBundle::GetSharedInstance();
++  for (const auto& [id, text] : kWords) {
++    texts.OverrideLocaleStringResource(id, std::u16string(text));
++  }
++}
++
++void KeepPhoneItems(ui::SimpleMenuModel& menu) {
++  // An empty name leaves the one that is there.
++  static constexpr auto kNames =
++      base::MakeFixedFlatMap<int, std::u16string_view>({
++          {IDC_CONTENT_CONTEXT_OPENLINKNEWTAB, u"Open in New Tab"},
++          {IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD, u"Open in Private Tab"},
++          {IDC_CONTENT_CONTEXT_COPYLINKLOCATION, u"Copy Link"},
++          {IDC_CONTENT_CONTEXT_SAVELINKAS, u"Download Link"},
++          {IDC_CONTENT_CONTEXT_OPENIMAGENEWTAB, u"Open Picture in New Tab"},
++          {IDC_CONTENT_CONTEXT_COPYIMAGE, u"Copy Picture"},
++          {IDC_CONTENT_CONTEXT_SAVEIMAGEAS, u"Save Picture"},
++          {IDC_CONTENT_CONTEXT_LOAD_IMAGE, u"Load Picture"},
++          {IDC_CONTENT_CONTEXT_OPENAVNEWTAB, u"Open in New Tab"},
++          {IDC_CONTENT_CONTEXT_SAVEAVAS, u"Save"},
++          {IDC_CONTENT_CONTEXT_LOOP, u"Play Again and Again"},
++          {IDC_CONTENT_CONTEXT_EXIT_FULLSCREEN, u"Exit Full Screen"},
++          {IDC_CONTENT_CONTEXT_CUT, u"Cut"},
++          {IDC_CONTENT_CONTEXT_COPY, u"Copy"},
++          {IDC_CONTENT_CONTEXT_PASTE, u"Paste"},
++          {IDC_CONTENT_CONTEXT_SELECTALL, u"Select All"},
++          {IDC_CONTENT_CONTEXT_GENERATEPASSWORD, u"Suggest a Password"},
++          {IDC_CONTENT_CONTEXT_GOTOURL, u""},
++          {IDC_CONTENT_CONTEXT_SEARCHWEBFOR, u""},
++      });
++  for (size_t i = menu.GetItemCount(); i-- > 0;) {
++    const int command = menu.GetCommandIdAt(i);
++    if (menu.GetTypeAt(i) == ui::MenuModel::TYPE_SEPARATOR ||
++        (command >= IDC_SPELLCHECK_SUGGESTION_0 &&
++         command < IDC_SPELLCHECK_LANGUAGES_FIRST)) {
++      continue;
++    }
++    const auto name = kNames.find(command);
++    if (name == kNames.end() || !menu.IsEnabledAt(i)) {
++      menu.RemoveItemAt(i);
++    } else if (!name->second.empty()) {
++      menu.SetLabel(i, std::u16string(name->second));
++    }
++  }
++  // Lines that are left with nothing above or below them.
++  bool is_end = true;
++  for (size_t i = menu.GetItemCount(); i-- > 0;) {
++    const bool is_line = menu.GetTypeAt(i) == ui::MenuModel::TYPE_SEPARATOR;
++    if (is_line && (is_end || i == 0)) {
++      menu.RemoveItemAt(i);
++    } else {
++      is_end = is_line;
++    }
++  }
++}
+diff --git a/chrome/browser/ui/phone/phone_words.h b/chrome/browser/ui/phone/phone_words.h
+new file mode 100644
+index 0000000..1f0f5a8
+--- /dev/null
++++ b/chrome/browser/ui/phone/phone_words.h
+@@ -0,0 +1,20 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_PHONE_PHONE_WORDS_H_
++#define CHROME_BROWSER_UI_PHONE_PHONE_WORDS_H_
++
++namespace ui {
++class SimpleMenuModel;
++}
++
++// Chromium's texts speak to somebody at a computer: of its windows, its mouse
++// and its keys. Puts others in their place, for the browser's process.
++void UsePhoneWords();
++
++// The menu for a long press on a website: leaves what does something on a
++// phone, under short names.
++void KeepPhoneItems(ui::SimpleMenuModel& menu);
++
++#endif  // CHROME_BROWSER_UI_PHONE_PHONE_WORDS_H_
+diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/ui/views/chrome_layout_provider.cc
+index d71d43a..442a99b 100644
+--- a/chrome/browser/ui/views/chrome_layout_provider.cc
++++ b/chrome/browser/ui/views/chrome_layout_provider.cc
+@@ -121,6 +121,12 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
+   CHECK_GE(metric, views::VIEWS_DISTANCE_START, base::NotFatalUntil::M162);
+   CHECK_LT(metric, views::VIEWS_DISTANCE_MAX, base::NotFatalUntil::M162);
+ 
++  if (phone_ui::IsEnabled() &&
++      metric == views::DISTANCE_CONTROL_VERTICAL_TEXT_PADDING) {
++    // For buttons and fields of 44 and more.
++    return 11;
++  }
++
+   if (metric < views::VIEWS_DISTANCE_END) {
+     const int distance = LayoutProvider::GetDistanceMetric(metric);
+     // Only the widths of dialogs are larger.
+@@ -313,9 +319,9 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
+ 
+ int ChromeLayoutProvider::GetSnappedDialogWidth(int min_width) const {
+   if (phone_ui::IsEnabled()) {
+-    return min_width <= kSmallDialogWidth ? kSmallDialogWidth
+-                                          : std::max(min_width,
+-                                                     phone_ui::kDialogWidth);
++    return min_width <= kSmallDialogWidth
++               ? kSmallDialogWidth
++               : std::max(min_width, phone_ui::kDialogWidth);
+   }
+   for (int snap_point :
+        {kSmallDialogWidth, kMediumDialogWidth, kLargeDialogWidth}) {
+@@ -363,6 +369,24 @@ int ChromeLayoutProvider::GetCornerRadiusMetric(views::ShapeContextToken token,
+   CHECK_GE(token, views::kShapeContextTokenStart, base::NotFatalUntil::M162);
+   CHECK_LT(token, kChromeShapeContextTokenEnd, base::NotFatalUntil::M162);
+ 
++  if (phone_ui::IsEnabled()) {
++    switch (token) {
++      case views::ShapeContextTokens::kButtonRadius:
++        return 22;
++      case views::ShapeContextTokens::kDialogRadius:
++        return 24;
++      case views::ShapeContextTokens::kComboboxRadius:
++      case views::ShapeContextTokens::kTextfieldRadius:
++        return 12;
++      case views::ShapeContextTokens::kMenuRadius:
++      case views::ShapeContextTokens::kMenuAuxRadius:
++      case views::ShapeContextTokens::kMenuTouchRadius:
++        return 16;
++      default:
++        break;
++    }
++  }
++
+   if (token < views::ShapeContextTokens::kShapeContextTokenEnd) {
+     return LayoutProvider::GetCornerRadiusMetric(token, size);
+   }
+diff --git a/chrome/browser/ui/views/chrome_typography_provider.cc b/chrome/browser/ui/views/chrome_typography_provider.cc
+index 59704fd..6b71f40 100644
+--- a/chrome/browser/ui/views/chrome_typography_provider.cc
++++ b/chrome/browser/ui/views/chrome_typography_provider.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "ui/base/default_style.h"
+ #include "ui/base/resource/resource_bundle.h"
+@@ -28,6 +29,19 @@
+ #include "ash/public/cpp/ash_typography.h"  // nogncheck
+ #endif
+ 
++namespace {
++
++// Dialogs, menus and their buttons are made for a mouse pointer and eyes that
++// are farther away. Not the text of the bar, whose contexts are Chrome's.
++int GetPhoneSizeDelta(int context) {
++  return phone_ui::IsEnabled() && context != views::style::CONTEXT_BADGE &&
++                 context < views::style::VIEWS_TEXT_CONTEXT_END
++             ? 3
++             : 0;
++}
++
++}  // namespace
++
+ bool ChromeTypographyProvider::StyleAllowedForContext(int context,
+                                                       int style) const {
+   if (context == CONTEXT_TAB_HOVER_CARD_TITLE) {
+@@ -58,7 +72,10 @@ ui::ResourceBundle::FontDetails ChromeTypographyProvider::GetFontDetailsImpl(
+     int style) const {
+   if (style > views::style::STYLE_OVERRIDE_TYPOGRAPHY_START &&
+       style < views::style::STYLE_OVERRIDE_TYPOGRAPHY_END) {
+-    return TypographyProvider::GetFontDetailsImpl(context, style);
++    ui::ResourceBundle::FontDetails details =
++        TypographyProvider::GetFontDetailsImpl(context, style);
++    details.size_delta += GetPhoneSizeDelta(context);
++    return details;
+   }
+ 
+   // "Target" font size constants.
+@@ -140,6 +157,7 @@ ui::ResourceBundle::FontDetails ChromeTypographyProvider::GetFontDetailsImpl(
+   if (style == STYLE_SMALL) {
+     details.size_delta -= 2;
+   }
++  details.size_delta += GetPhoneSizeDelta(context);
+ 
+   return details;
+ }
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index de21fa6..8450742 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -71,6 +71,7 @@ source_set("phone_sheet") {
+     "//chrome/browser/ui/page_info",
+     "//chrome/browser/ui/phone:phone_theme",
+     "//chrome/browser/ui/phone:phone_ui",
++    "//chrome/browser/ui/phone:phone_words",
+     "//chrome/browser/ui/tabs:tab_enums",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/views:theme_copying_widget",
+@@ -86,6 +87,8 @@ source_set("phone_sheet") {
+     "//components/security_state/core",
+     "//components/tabs:public",
+     "//chrome/common",
++    "//components/dbus",
++    "//dbus",
+     "//extensions/browser",
+     "//extensions/common",
+     "//net",
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.cc b/chrome/browser/ui/views/phone/phone_sheet.cc
+index 4329324..7eee5cd 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.cc
++++ b/chrome/browser/ui/views/phone/phone_sheet.cc
+@@ -25,9 +25,11 @@
+ #include "chrome/browser/ui/page_info/page_info_dialog.h"
+ #include "chrome/browser/ui/phone/phone_theme.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/phone/phone_words.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/phone/phone_blocker.h"
+ #include "chrome/browser/ui/views/theme_copying_widget.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+@@ -45,7 +47,10 @@
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/base/webui/web_ui_util.h"
+ #include "ui/gfx/image/image.h"
++#include "ui/views/animation/ink_drop.h"
++#include "ui/views/controls/button/button.h"
+ #include "ui/views/controls/webview/webview.h"
++#include "ui/views/view_utils.h"
+ #include "url/gurl.h"
+ 
+ DEFINE_USER_DATA(PhoneSheet);
+@@ -81,11 +86,28 @@ std::string GetIcon(content::WebContents* contents) {
+   return webui::GetBitmapDataUrl(driver->GetFavicon().AsBitmap());
+ }
+ 
++// The sheet takes the finger from the button that opened it. That would stay
++// pressed until the next touch.
++void ReleaseButtons(views::View* view) {
++  if (auto* const button = views::AsViewClass<views::Button>(view);
++      button && button->GetEnabled()) {
++    button->SetState(views::Button::STATE_NORMAL);
++    views::InkDrop* const ink_drop =
++        views::InkDrop::Get(button->ink_drop_view())->GetInkDrop();
++    ink_drop->SetHovered(false);
++    ink_drop->AnimateToState(views::InkDropState::HIDDEN);
++  }
++  for (views::View* const child : view->children()) {
++    ReleaseButtons(child);
++  }
++}
++
+ }  // namespace
+ 
+ PhoneSheet::PhoneSheet(BrowserWindowInterface* browser)
+     : browser_(browser), user_data_(browser->GetUnownedUserDataHost(), *this) {
+   PhoneFiles::Install();
++  UsePhoneWords();
+   // Our pages have the size of the phone's own, whatever the websites have.
+   content::HostZoomMap* const zoom =
+       content::HostZoomMap::GetDefaultForBrowserContext(browser->GetProfile());
+@@ -146,6 +168,8 @@ void PhoneSheet::Show(std::string_view view) {
+       gfx::Rect(window_.GetSource()->GetWindowBoundsInScreen().size()));
+   widget_->Show();
+   web_view_->RequestFocus();
++  ReleaseButtons(
++      BrowserView::GetBrowserViewForBrowser(browser_)->top_container());
+   ShowInPage();
+   if (on_change_) {
+     on_change_.Run();
+@@ -181,7 +205,7 @@ void PhoneSheet::OnMessage(std::string_view name, const base::Value& argument) {
+     Close(argument.GetList());
+   } else if (name == "command" && argument.is_string()) {
+     Run(argument.GetString());
+-  } else if (name == "openFolder" || name == "choose") {
++  } else if (name == "openFolder" || name == "choose" || name == "takePhoto") {
+     if (files_ && files_->OnMessage(name, argument)) {
+       Hide();
+     }
+@@ -215,6 +239,8 @@ void PhoneSheet::OnWidgetBoundsChanged(views::Widget* widget,
+                                        const gfx::Rect& new_bounds) {
+   // The keyboard makes the window lower: the search field stays above it.
+   widget_->SetBounds(gfx::Rect(new_bounds.size()));
++  // The notch, if the phone was turned.
++  UpdatePage();
+ }
+ 
+ void PhoneSheet::OnWidgetThemeChanged(views::Widget* widget) {
+diff --git a/components/error_page_strings.grdp b/components/error_page_strings.grdp
+index 7fa5a67..00d969c 100644
+--- a/components/error_page_strings.grdp
++++ b/components/error_page_strings.grdp
+@@ -189,7 +189,7 @@
+   </if>
+   <if expr="not is_android and not is_ios">
+     <message name="IDS_ERRORPAGES_SUMMARY_NETWORK_IO_SUSPENDED" desc="Summary in the error page when a page load failed due to the computer entering sleep/suspend mode.">
+-      Your computer went to sleep.
++      Your phone went to sleep.
+     </message>
+   </if>
+   <message name="IDS_ERRORPAGES_SUMMARY_NOT_FOUND" desc="Summary in the error page when the server returns a 404.">
+diff --git a/components/security_interstitials_strings.grdp b/components/security_interstitials_strings.grdp
+index 5bc3f48..324ba15 100644
+--- a/components/security_interstitials_strings.grdp
++++ b/components/security_interstitials_strings.grdp
+@@ -45,10 +45,10 @@
+     An application is stopping Helium from safely connecting to this site
+   </message>
+   <message name="IDS_MITM_SOFTWARE_PRIMARY_PARAGRAPH_ENTERPRISE" desc="Main body of an error page. A user visits a website, antivirus or firewall software interferes with their connection, and they are shown this error. There is a title above and a button below that exposes more information. ‘IT administrator’ here refers to the information technology expert at the user’s school or company. Placeholder text is the name of a computer program.">
+-    "<ph name="SOFTWARE_NAME">$1<ex>Misconfigured Antivirus</ex></ph>" wasn’t installed properly on your computer or network. Ask your IT administrator to resolve this issue.
++    "<ph name="SOFTWARE_NAME">$1<ex>Misconfigured Antivirus</ex></ph>" wasn’t installed properly on your phone or network. Ask your IT administrator to resolve this issue.
+   </message>
+   <message name="IDS_MITM_SOFTWARE_PRIMARY_PARAGRAPH_NONENTERPRISE" desc="Main body of an error page. A user visits a website, antivirus or firewall software interferes with their connection, and they are shown this error. There is a title above and a button below that exposes more information. Placeholder text is the name of a computer program.">
+-    "<ph name="SOFTWARE_NAME">$1<ex>Misconfigured Antivirus</ex></ph>" wasn’t installed properly on your computer or the network:
++    "<ph name="SOFTWARE_NAME">$1<ex>Misconfigured Antivirus</ex></ph>" wasn’t installed properly on your phone or the network:
+     &lt;ul&gt;
+     &lt;li&gt;Try uninstalling or disabling "<ph name="SOFTWARE_NAME">$1<ex>Misconfigured Antivirus</ex></ph>"&lt;/li&gt;
+     &lt;li&gt;Try connecting to another network&lt;/li&gt;
+@@ -152,7 +152,7 @@
+   </message>
+   <if expr="not is_android and not is_ios">
+     <message name="IDS_CLOCK_ERROR_PRIMARY_PARAGRAPH" desc="Main paragraph of an error message. Context: error shown when the browser can't load a page because the computer's clock is wrong.">
+-      A private connection to <ph name="BEGIN_BOLD">&lt;strong&gt;</ph><ph name="DOMAIN">$1<ex>paypal.com</ex></ph><ph name="END_BOLD">&lt;/strong&gt;</ph> can't be established because your computer's date and time (<ph name="DATE_AND_TIME">$2<ex>Monday, January 1, 1970 2:44:30 PM</ex></ph>) are incorrect.
++      A private connection to <ph name="BEGIN_BOLD">&lt;strong&gt;</ph><ph name="DOMAIN">$1<ex>paypal.com</ex></ph><ph name="END_BOLD">&lt;/strong&gt;</ph> can't be established because your phone's date and time (<ph name="DATE_AND_TIME">$2<ex>Monday, January 1, 1970 2:44:30 PM</ex></ph>) are incorrect.
+     </message>
+   </if>
+   <if expr="is_android">
+diff --git a/third_party/blink/renderer/core/html/forms/date_time_chooser.cc b/third_party/blink/renderer/core/html/forms/date_time_chooser.cc
+index bc93177..951edb7 100644
+--- a/third_party/blink/renderer/core/html/forms/date_time_chooser.cc
++++ b/third_party/blink/renderer/core/html/forms/date_time_chooser.cc
+@@ -55,6 +55,11 @@ bool DateTimeChooser::ShouldSubfieldsBeFocusable(LocalFrame* frame) {
+           .has_value()) {
+     return *frame->GetSettings()->DateTimeSubfieldsFocusableForTesting();
+   }
++  // On a phone, a tap on the field opens the calendar or the clock.
++  if (frame && frame->GetSettings() &&
++      frame->GetSettings()->GetViewportEnabled()) {
++    return false;
++  }
+ #if BUILDFLAG(IS_ANDROID)
+   // Ideally we would look at something like the pointer type, but that didn't
+   // work out because some mobile devices were reporting unexpected pointer
+diff --git a/third_party/blink/renderer/core/html/forms/internal_popup_menu.cc b/third_party/blink/renderer/core/html/forms/internal_popup_menu.cc
+index d260bb6..03e98cf 100644
+--- a/third_party/blink/renderer/core/html/forms/internal_popup_menu.cc
++++ b/third_party/blink/renderer/core/html/forms/internal_popup_menu.cc
+@@ -23,6 +23,7 @@
+ #include "third_party/blink/renderer/core/exported/web_view_impl.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
++#include "third_party/blink/renderer/core/frame/settings.h"
+ #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
+ #include "third_party/blink/renderer/core/geometry/dom_rect.h"
+ #include "third_party/blink/renderer/core/html/forms/chooser_resource_loader.h"
+@@ -383,7 +384,16 @@ void InternalPopupMenu::WriteDocument(SegmentedBuffer& data) {
+   data.Append(ChooserResourceLoader::GetPickerCommonStyleSheet());
+   data.Append(ChooserResourceLoader::GetListPickerStyleSheet());
+   int padding = static_cast<int>(roundf(4 * scale_factor));
+-  int min_height = static_cast<int>(roundf(24 * scale_factor));
++  // On a phone, an option is large enough for a finger.
++  const Settings* const settings = owner_element.GetDocument().GetSettings();
++  const bool is_phone = settings && settings->GetViewportEnabled();
++  int min_height = static_cast<int>(roundf((is_phone ? 44 : 24) * scale_factor));
++  if (is_phone) {
++    PagePopupClient::AddString(
++        Format("option, optgroup {{ font-size: max(1em, {}px); }}\n",
++               16 * scale_factor),
++        data);
++  }
+   PagePopupClient::AddString(Format("option, optgroup {{"
+                                     "padding-top: {}px;"
+                                     "}}\n"
+diff --git a/third_party/blink/renderer/core/page/page_popup_client.cc b/third_party/blink/renderer/core/page/page_popup_client.cc
+index f73dfd9..a12d0b9 100644
+--- a/third_party/blink/renderer/core/page/page_popup_client.cc
++++ b/third_party/blink/renderer/core/page/page_popup_client.cc
+@@ -45,11 +45,14 @@
+ namespace blink {
+ 
+ float PagePopupClient::ZoomFactor() {
++  // On a phone, a day or a color is large enough for a finger.
++  const Settings* const settings = OwnerElement().GetDocument().GetSettings();
++  const float larger = settings && settings->GetViewportEnabled() ? 1.35f : 1;
+   if (const ComputedStyle* style = OwnerElement().GetComputedStyle())
+-    return style->EffectiveZoom();
++    return style->EffectiveZoom() * larger;
+   if (LocalFrame* frame = OwnerElement().GetDocument().GetFrame())
+-    return frame->LayoutZoomFactor();
+-  return 1;
++    return frame->LayoutZoomFactor() * larger;
++  return larger;
+ }
+ 
+ float PagePopupClient::ScaledZoomFactor() {
+diff --git a/ui/views/bubble/bubble_dialog_delegate_view.cc b/ui/views/bubble/bubble_dialog_delegate_view.cc
+index 35530e5..a89b06b 100644
+--- a/ui/views/bubble/bubble_dialog_delegate_view.cc
++++ b/ui/views/bubble/bubble_dialog_delegate_view.cc
+@@ -13,6 +13,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/containers/adapters.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -1058,8 +1059,13 @@ gfx::Rect BubbleDialogDelegate::GetBubbleBounds() {
+   gfx::Rect anchor_rect = GetAnchorRect();
+   bool has_anchor = GetAnchorView() || anchor_rect != gfx::Rect();
+ 
++  // On Linux the bubble may be off the screen. On a phone it would be, below the
++  // bar, with the question of a website in it. The switch is
++  // chrome/common/phone/phone_switch.h.
++  const bool is_phone =
++      base::CommandLine::ForCurrentProcess()->HasSwitch("phone-ui");
+   bool adjust_to_fix_available_bounds =
+-      adjust_if_offscreen_ && !anchor_minimized && has_anchor;
++      (adjust_if_offscreen_ || is_phone) && !anchor_minimized && has_anchor;
+ 
+   return GetBubbleFrameView()->GetUpdatedWindowBounds(
+       anchor_rect, arrow(), GetWidget()->client_view()->GetPreferredSize({}),
+diff --git a/ui/views/controls/menu/menu_config_linux.cc b/ui/views/controls/menu/menu_config_linux.cc
+index 09c03d1..c4468c1 100644
+--- a/ui/views/controls/menu/menu_config_linux.cc
++++ b/ui/views/controls/menu/menu_config_linux.cc
+@@ -4,12 +4,17 @@
+ 
+ #include "ui/views/controls/menu/menu_config.h"
+ 
++#include "ui/base/pointer/touch_ui_controller.h"
+ #include "ui/ozone/public/ozone_platform.h"
+ 
+ namespace views {
+ 
+ void MenuConfig::InitPlatform() {
+   use_bubble_border = true;
++  if (ui::TouchUiController::Get()->touch_ui()) {
++    // Rows for a finger.
++    item_vertical_margin = 13;
++  }
+ }
+ 
+ }  // namespace views

@@ -1,0 +1,400 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 16:40:02 +0200
+Subject: [PATCH] phone: the contents of the bar
+
+The address as a pill of 48 units, New Tab, the number of tabs and the
+menu; every other child of the toolbar is hidden. The number opens the
+tab search until there are tab cards.
+
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index d2e0b18..6e63758 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -1512,6 +1512,7 @@ source_set("layout_constants") {
+     "//base",
+     "//chrome/browser:browser_process",
+     "//chrome/browser/ui:ui_features",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/common:chrome_features",
+     "//chrome/common:constants",
+     "//components/omnibox/common",
+diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
+index f9f3c44..266d0b3 100644
+--- a/chrome/browser/ui/layout_constants.cc
++++ b/chrome/browser/ui/layout_constants.cc
+@@ -9,6 +9,7 @@
+ #include "base/notreached.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/common/pref_names.h"
+@@ -113,6 +114,9 @@ int GetLayoutConstant(LayoutConstant constant) {
+     case LayoutConstant::kLocationBarTrailingDecorationInnerPadding:
+       return touch_ui ? 3 : 8;
+     case LayoutConstant::kLocationBarHeight:
++      if (phone_ui::IsEnabled()) {
++        return phone_ui::kPillHeight;
++      }
+       return touch_ui ? 36 : (spacious ? 32 : 28);
+     // LINT.IfChange(LocationBarIconSize)
+     case LayoutConstant::kLocationBarIconSize:
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+index 41c9e8d..2443178 100644
+--- a/chrome/browser/ui/phone/phone_ui.h
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -19,6 +19,7 @@ inline constexpr char kBarAtTopSwitch[] = "phone-bar-top";
+ 
+ inline constexpr int kPillHeight = 48;
+ inline constexpr int kButtonWidth = 44;
++inline constexpr int kButtonGap = 4;
+ inline constexpr int kBarPadding = 8;
+ inline constexpr int kBarSidePadding = 12;
+ // Nothing of ours is nearer to the notch than this.
+diff --git a/chrome/browser/ui/views/location_bar/BUILD.gn b/chrome/browser/ui/views/location_bar/BUILD.gn
+index 875c987..8a772f0 100644
+--- a/chrome/browser/ui/views/location_bar/BUILD.gn
++++ b/chrome/browser/ui/views/location_bar/BUILD.gn
+@@ -145,6 +145,7 @@ source_set("impl") {
+       "//chrome/browser/ui/lens",
+       "//chrome/browser/ui/omnibox",
+       "//chrome/browser/ui/passwords",
++      "//chrome/browser/ui/phone:phone_ui",
+       "//chrome/browser/ui/record_replay",
+       "//chrome/browser/ui/search",
+       "//chrome/browser/ui/tabs:tabs_public",
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+index 13a0455..925e52a 100644
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -55,6 +55,7 @@
+ #include "chrome/browser/ui/page_action/page_action_icon_type.h"
+ #include "chrome/browser/ui/page_action/page_action_properties_provider.h"
+ #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/ui_features.h"
+@@ -618,7 +619,9 @@ int LocationBarView::GetBorderRadius() const {
+ // static
+ int LocationBarView::ComputeBorderRadius(gfx::Size size) {
+   return ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
+-      views::Emphasis::kHigh, size);
++      phone_ui::IsEnabled() ? views::Emphasis::kMaximum
++                            : views::Emphasis::kHigh,
++      size);
+ }
+ 
+ // static
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index c0ade5c..c918388 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -2,6 +2,32 @@
+ # Use of this source code is governed by a GPL-3.0 license that can be
+ # found in the LICENSE file.
+ 
++source_set("phone_bar") {
++  sources = [
++    "phone_bar.cc",
++    "phone_bar.h",
++  ]
++  public_deps = [
++    "//base",
++    "//chrome/browser/ui/tabs:tab_strip_model_observer",
++    "//chrome/browser/ui/views/toolbar:toolbar_button",
++    "//ui/base/metadata",
++    "//ui/views",
++  ]
++  deps = [
++    "//cc/paint",
++    "//chrome/app:command_ids",
++    "//chrome/browser/ui:browser_commands",
++    "//chrome/browser/ui:view_ids",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/phone:phone_ui",
++    "//chrome/browser/ui/tabs:tab_strip",
++    "//ui/accessibility:ax_enums_mojo",
++    "//ui/gfx",
++    "//ui/gfx/geometry",
++  ]
++}
++
+ source_set("phone_bar_slide") {
+   sources = [
+     "phone_bar_slide.cc",
+diff --git a/chrome/browser/ui/views/phone/phone_bar.cc b/chrome/browser/ui/views/phone/phone_bar.cc
+new file mode 100644
+index 0000000..328f933
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_bar.cc
+@@ -0,0 +1,119 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_bar.h"
++
++#include <algorithm>
++#include <ranges>
++#include <string>
++
++#include "base/functional/bind.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "cc/paint/paint_flags.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/view_ids.h"
++#include "ui/accessibility/ax_enums.mojom.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/font_list.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/view_utils.h"
++
++views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
++                                              const views::View* address,
++                                              const views::SizeBounds& bounds) {
++  views::ProposedLayout layout;
++  layout.host_size =
++      gfx::Size(bounds.width().is_bounded() ? bounds.width().value() : 320,
++                phone_ui::BarHeight());
++
++  const int y =
++      phone_ui::IsBarAtTop() ? phone_ui::SafeTop() : phone_ui::kBarPadding;
++  // From the right edge to the left, then the address gets the rest.
++  int right = layout.host_size.width() - phone_ui::kBarSidePadding;
++  for (views::View* child : toolbar->children()) {
++    layout.child_layouts.push_back({child, false, gfx::Rect()});
++  }
++  for (views::ChildLayout& child : std::views::reverse(layout.child_layouts)) {
++    const int id = child.child_view->GetID();
++    if (id == VIEW_ID_APP_MENU || id == VIEW_ID_DYNAMIC_NEW_TAB_BUTTON ||
++        views::IsViewClass<PhoneTabsButton>(child.child_view.get())) {
++      right -= phone_ui::kButtonWidth;
++      child.visible = true;
++      child.bounds =
++          gfx::Rect(right, y, phone_ui::kButtonWidth, phone_ui::kPillHeight);
++    }
++  }
++  for (views::ChildLayout& child : layout.child_layouts) {
++    if (child.child_view == address) {
++      const int left = phone_ui::kBarSidePadding;
++      child.visible = true;
++      child.bounds =
++          gfx::Rect(left, y, std::max(right - phone_ui::kButtonGap - left, 0),
++                    phone_ui::kPillHeight);
++    }
++  }
++  return layout;
++}
++
++PhoneTabsButton::PhoneTabsButton(BrowserWindowInterface* browser)
++    : ToolbarButton(base::BindRepeating(
++          [](BrowserWindowInterface* browser) {
++            chrome::ExecuteCommand(browser, IDC_TAB_SEARCH);
++          },
++          base::Unretained(browser))) {
++  browser->GetTabStripModel()->AddObserver(this);
++  SetCount(browser->GetTabStripModel()->count());
++}
++
++PhoneTabsButton::~PhoneTabsButton() = default;
++
++void PhoneTabsButton::OnTabStripModelChanged(
++    TabStripModel* tab_strip_model,
++    const TabStripModelChange& change,
++    const TabStripSelectionChange& selection) {
++  SetCount(tab_strip_model->count());
++}
++
++void PhoneTabsButton::PaintButtonContents(gfx::Canvas* canvas) {
++  constexpr float kBox = 22.f;
++  constexpr float kStroke = 2.f;
++  constexpr float kRadius = 7.f;
++  const SkColor color = GetForegroundColor(GetState());
++
++  gfx::RectF box(GetLocalBounds());
++  box.ClampToCenteredSize(gfx::SizeF(kBox, kBox));
++  gfx::RectF line = box;
++  line.Inset(kStroke / 2);
++  cc::PaintFlags flags;
++  flags.setAntiAlias(true);
++  flags.setStyle(cc::PaintFlags::kStroke_Style);
++  flags.setStrokeWidth(kStroke);
++  flags.setColor(color);
++  canvas->DrawRoundRect(line, kRadius - kStroke / 2, flags);
++
++  // Two digits fit into the box.
++  canvas->DrawStringRectWithFlags(
++      base::NumberToString16(std::min(count_, 99)),
++      gfx::FontList().DeriveWithWeight(gfx::Font::Weight::BOLD), color,
++      gfx::ToEnclosingRect(box), gfx::Canvas::TEXT_ALIGN_CENTER);
++}
++
++void PhoneTabsButton::SetCount(int count) {
++  count_ = count;
++  GetViewAccessibility().SetName(
++      count == 1 ? std::u16string(u"1 Tab")
++                 : base::StrCat({base::NumberToString16(count), u" Tabs"}),
++      ax::mojom::NameFrom::kAttribute);
++  SchedulePaint();
++}
++
++BEGIN_METADATA(PhoneTabsButton)
++END_METADATA
+diff --git a/chrome/browser/ui/views/phone/phone_bar.h b/chrome/browser/ui/views/phone/phone_bar.h
+new file mode 100644
+index 0000000..3b7dc6a
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_bar.h
+@@ -0,0 +1,46 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_H_
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_button.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/layout/proposed_layout.h"
++
++class BrowserWindowInterface;
++
++// The contents of the toolbar on a phone: the address, New Tab, the number of
++// tabs, and the menu. All other children of the toolbar are hidden.
++views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
++                                              const views::View* address,
++                                              const views::SizeBounds& bounds);
++
++// A box with the number of tabs in it.
++class PhoneTabsButton : public ToolbarButton, public TabStripModelObserver {
++  METADATA_HEADER(PhoneTabsButton, ToolbarButton)
++
++ public:
++  explicit PhoneTabsButton(BrowserWindowInterface* browser);
++  ~PhoneTabsButton() override;
++
++  // TabStripModelObserver:
++  void OnTabStripModelChanged(
++      TabStripModel* tab_strip_model,
++      const TabStripModelChange& change,
++      const TabStripSelectionChange& selection) override;
++
++ protected:
++  // ToolbarButton:
++  void PaintButtonContents(gfx::Canvas* canvas) override;
++
++ private:
++  void SetCount(int count);
++
++  int count_ = 0;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_H_
+diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+index 2425d32..844603e 100644
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -293,6 +293,7 @@ source_set("impl") {
+     "//chrome/browser/ui/hats",
+     "//chrome/browser/ui/helium:helium_layout_state_controller",
+     "//chrome/browser/ui/omnibox",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/profiles",
+     "//chrome/browser/ui/safety_hub",
+     "//chrome/browser/ui/side_panel",
+@@ -326,6 +327,7 @@ source_set("impl") {
+     "//chrome/browser/ui/views/interaction",
+     "//chrome/browser/ui/views/page_action",
+     "//chrome/browser/ui/views/performance_controls",
++    "//chrome/browser/ui/views/phone:phone_bar",
+     "//chrome/browser/ui/views/profiles:avatar_toolbar_button",
+     "//chrome/browser/ui/views/tabs:base",
+     "//chrome/browser/ui/views/tabs:tab_strip",
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+index cadcc4d..9cc47b7 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -64,6 +64,7 @@
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/omnibox/omnibox_view.h"
+ #include "chrome/browser/ui/page_action/page_action_properties_provider.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/side_panel/side_panel_entry_id.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_prefs.h"
+@@ -95,6 +96,7 @@
+ #include "chrome/browser/ui/views/page_action/page_action_view_interface.h"
+ #include "chrome/browser/ui/views/performance_controls/battery_saver_button.h"
+ #include "chrome/browser/ui/views/performance_controls/performance_intervention_button.h"
++#include "chrome/browser/ui/views/phone/phone_bar.h"
+ #include "chrome/browser/ui/views/profiles/avatar_toolbar_button.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel.h"
+ #include "chrome/browser/ui/views/tabs/glic/glic_and_actor_buttons_container.h"
+@@ -304,6 +306,12 @@ class ResponsiveToolbarLayout : public views::FlexLayout {
+  protected:
+   views::ProposedLayout CalculateProposedLayout(
+       const views::SizeBounds& bounds) const override {
++    if (phone_ui::IsEnabled()) {
++      return CalculatePhoneBarLayout(
++          host_view(),
++          views::AsViewClass<ToolbarView>(host_view())->location_bar_view(),
++          bounds);
++    }
+     base::AutoReset reset_mode(&flex_mode_, FlexMode::kResponsive);
+     if (is_compact_.Run() && bounds.width().is_bounded()) {
+       // Measure the controls with compact protection and no space for tabs.
+@@ -763,6 +771,10 @@ void ToolbarView::Init() {
+     overflow_button_->SetVisible(false);
+   }
+ 
++  if (phone_ui::IsEnabled()) {
++    AddChildView(std::make_unique<PhoneTabsButton>(browser_));
++  }
++
+   // WebUI app menu button handles these internally, so no need to set these
+   // properties here, and the control is added as part of the WebUI toolbar.
+   if (!features::IsWebUIAppMenuButtonEnabled()) {
+@@ -2070,9 +2082,11 @@ void ToolbarView::LayoutCommon() {
+   // geometry and invoke `ToolbarView::Layout()`. This layout pass guarantees
+   // `SetIsMaximizedOrFullscreen` remains reliably synchronized with window
+   // bounds without requiring supplemental widget observation hooks.
++  // With --phone-ui the buttons are in their places, not at the edge.
+   const bool is_maximized_or_fullscreen =
+-      browser_->GetWindow() && (browser_->GetWindow()->IsMaximized() ||
+-                                browser_->GetWindow()->IsFullscreen());
++      !phone_ui::IsEnabled() && browser_->GetWindow() &&
++      (browser_->GetWindow()->IsMaximized() ||
++       browser_->GetWindow()->IsFullscreen());
+ 
+   const bool collapse_button_on_trailing_edge =
+       vertical_tabs_collapse_button_ &&
+@@ -2244,7 +2258,7 @@ bool ToolbarView::IsVerticalTabsRightAligned() const {
+ bool ToolbarView::ShouldShowToolbarNewTabButton() const {
+   // TODO: Show the toolbar new tab button in Compact layout
+   // once we improve it.
+-  return IsDynamicLayout();
++  return IsDynamicLayout() || phone_ui::IsEnabled();
+ }
+ 
+ void ToolbarView::UpdateVerticalTabsCollapseButton() {
+@@ -2587,7 +2601,7 @@ void ToolbarView::UpdateLocationBarCentering() {
+ gfx::Rect ToolbarView::GetCenteredLocationBarBounds(gfx::Rect bounds,
+                                                     int toolbar_width) const {
+   if (IsCompactLayout() || display_mode_ != DisplayMode::kNormal ||
+-      !location_bar_is_centered_.GetValue()) {
++      !location_bar_is_centered_.GetValue() || phone_ui::IsEnabled()) {
+     return bounds;
+   }
+ 

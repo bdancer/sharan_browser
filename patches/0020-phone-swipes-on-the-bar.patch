@@ -1,0 +1,393 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 17:57:14 +0200
+Subject: [PATCH] phone: swipes on the bar
+
+
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index 85073bd..3e55ec5 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -6,6 +6,8 @@ source_set("phone_bar") {
+   sources = [
+     "phone_bar.cc",
+     "phone_bar.h",
++    "phone_bar_swipes.cc",
++    "phone_bar_swipes.h",
+   ]
+   public_deps = [
+     "//base",
+@@ -13,6 +15,7 @@ source_set("phone_bar") {
+     ":phone_sheet",
+     "//chrome/browser/ui/views/toolbar:toolbar_button",
+     "//ui/base/metadata",
++    "//ui/events",
+     "//ui/views",
+   ]
+   deps = [
+@@ -21,7 +24,10 @@ source_set("phone_bar") {
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/tabs:tab_strip",
++    "//content/public/browser",
+     "//ui/accessibility:ax_enums_mojo",
++    "//ui/aura",
++    "//ui/compositor",
+     "//ui/gfx",
+     "//ui/gfx/geometry",
+   ]
+diff --git a/chrome/browser/ui/views/phone/phone_bar.cc b/chrome/browser/ui/views/phone/phone_bar.cc
+index a0b4d1d..33b23fa 100644
+--- a/chrome/browser/ui/views/phone/phone_bar.cc
++++ b/chrome/browser/ui/views/phone/phone_bar.cc
+@@ -11,16 +11,24 @@
+ #include "base/functional/bind.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
++#include "cc/paint/paint_canvas.h"
+ #include "cc/paint/paint_flags.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/view_ids.h"
++#include "third_party/skia/include/core/SkFont.h"
++#include "third_party/skia/include/core/SkTextBlob.h"
++#include "third_party/skia/include/core/SkTypeface.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/gfx/canvas.h"
++#include "ui/gfx/font.h"
+ #include "ui/gfx/font_list.h"
++#include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/size_f.h"
++#include "ui/gfx/platform_font.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/focus/focus_manager.h"
+ #include "ui/views/view_utils.h"
+@@ -38,7 +46,9 @@ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+   const views::FocusManager* const focus = toolbar->GetFocusManager();
+   const bool editing = focus && address->Contains(focus->GetFocusedView());
+   // From the right edge to the left, then the address gets the rest.
+-  int right = layout.host_size.width() - phone_ui::kBarSidePadding;
++  // An even number of units, which is a whole number of pixels: at half a
++  // pixel the icons were off the middle of their buttons.
++  int right = (layout.host_size.width() - phone_ui::kBarSidePadding) & ~1;
+   for (views::View* child : toolbar->children()) {
+     layout.child_layouts.push_back({child, false, gfx::Rect()});
+   }
+@@ -72,7 +82,8 @@ PhoneTabsButton::PhoneTabsButton(BrowserWindowInterface* browser)
+             PhoneSheet::From(browser)->Show("tabs");
+           },
+           base::Unretained(browser))),
+-      sheet_(browser) {
++      sheet_(browser),
++      swipes_(browser) {
+   browser->GetTabStripModel()->AddObserver(this);
+   SetCount(browser->GetTabStripModel()->count());
+ }
+@@ -86,16 +97,26 @@ void PhoneTabsButton::OnTabStripModelChanged(
+   SetCount(tab_strip_model->count());
+ }
+ 
++void PhoneTabsButton::AddedToWidget() {
++  ToolbarButton::AddedToWidget();
++  swipes_.SetBar(parent());
++}
++
++void PhoneTabsButton::RemovedFromWidget() {
++  swipes_.SetBar(nullptr);
++  ToolbarButton::RemovedFromWidget();
++}
++
+ void PhoneTabsButton::PaintButtonContents(gfx::Canvas* canvas) {
+-  constexpr float kBox = 22.f;
++  // 56 pixels, so that the edges are sharp in a button of 110.
++  constexpr float kBox = 22.4f;
+   constexpr float kStroke = 2.f;
+   constexpr float kRadius = 7.f;
+   const SkColor color = GetForegroundColor(GetState());
+ 
+-  gfx::RectF box(GetLocalBounds());
+-  box.ClampToCenteredSize(gfx::SizeF(kBox, kBox));
+-  gfx::RectF line = box;
+-  line.Inset(kStroke / 2);
++  const gfx::PointF middle = gfx::RectF(GetLocalBounds()).CenterPoint();
++  gfx::RectF line(middle, gfx::SizeF());
++  line.Outset((kBox - kStroke) / 2);
+   cc::PaintFlags flags;
+   flags.setAntiAlias(true);
+   flags.setStyle(cc::PaintFlags::kStroke_Style);
+@@ -103,11 +124,27 @@ void PhoneTabsButton::PaintButtonContents(gfx::Canvas* canvas) {
+   flags.setColor(color);
+   canvas->DrawRoundRect(line, kRadius - kStroke / 2, flags);
+ 
+-  // Two digits fit into the box.
+-  canvas->DrawStringRectWithFlags(
+-      base::NumberToString16(std::min(count_, 99)),
+-      gfx::FontList().DeriveWithWeight(gfx::Font::Weight::BOLD), color,
+-      gfx::ToEnclosingRect(box), gfx::Canvas::TEXT_ALIGN_CENTER);
++  // Two digits fit into the box. Their ink is in its middle: a line of text
++  // would be centered with the space that a font has around its digits, which
++  // is not the same above and below, nor beside a 1.
++  const std::string digits = base::NumberToString(std::min(count_, 99));
++  const gfx::Font font = gfx::FontList()
++                             .DeriveWithWeight(gfx::Font::Weight::BOLD)
++                             .GetPrimaryFont();
++  SkFont sk_font(font.platform_font()->GetNativeSkTypeface(),
++                 font.GetFontSize());
++  sk_font.setEmbolden(!sk_font.getTypeface()->isBold());
++  sk_font.setSubpixel(true);
++  sk_font.setBaselineSnap(false);
++  sk_font.setHinting(SkFontHinting::kNone);
++  sk_font.setEdging(SkFont::Edging::kAntiAlias);
++  SkRect ink;
++  sk_font.measureText(digits.data(), digits.size(), SkTextEncoding::kUTF8,
++                      &ink);
++  flags.setStyle(cc::PaintFlags::kFill_Style);
++  canvas->sk_canvas()->drawTextBlob(
++      SkTextBlob::MakeFromString(digits.c_str(), sk_font),
++      middle.x() - ink.centerX(), middle.y() - ink.centerY(), flags);
+ }
+ 
+ void PhoneTabsButton::SetCount(int count) {
+diff --git a/chrome/browser/ui/views/phone/phone_bar.h b/chrome/browser/ui/views/phone/phone_bar.h
+index bd23a1a..3fe9913 100644
+--- a/chrome/browser/ui/views/phone/phone_bar.h
++++ b/chrome/browser/ui/views/phone/phone_bar.h
+@@ -7,6 +7,7 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "chrome/browser/ui/views/phone/phone_bar_swipes.h"
+ #include "chrome/browser/ui/views/phone/phone_sheet.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+@@ -35,8 +36,11 @@ class PhoneTabsButton : public ToolbarButton, public TabStripModelObserver {
+       const TabStripModelChange& change,
+       const TabStripSelectionChange& selection) override;
+ 
+- protected:
+   // ToolbarButton:
++  void AddedToWidget() override;
++  void RemovedFromWidget() override;
++
++ protected:
+   void PaintButtonContents(gfx::Canvas* canvas) override;
+ 
+  private:
+@@ -45,6 +49,7 @@ class PhoneTabsButton : public ToolbarButton, public TabStripModelObserver {
+   int count_ = 0;
+   // Lives as long as the bar does; the menu button uses it as well.
+   PhoneSheet sheet_;
++  PhoneBarSwipes swipes_;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_H_
+diff --git a/chrome/browser/ui/views/phone/phone_bar_swipes.cc b/chrome/browser/ui/views/phone/phone_bar_swipes.cc
+new file mode 100644
+index 0000000..5a52523
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_bar_swipes.cc
+@@ -0,0 +1,142 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_bar_swipes.h"
++
++#include <cmath>
++
++#include "base/time/time.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/phone/phone_sheet.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/aura/window.h"
++#include "ui/compositor/layer.h"
++#include "ui/compositor/scoped_layer_animation_settings.h"
++#include "ui/events/event.h"
++#include "ui/gfx/geometry/transform.h"
++#include "ui/views/controls/textfield/textfield.h"
++#include "ui/views/focus/focus_manager.h"
++#include "ui/views/view.h"
++#include "ui/views/view_utils.h"
++
++namespace {
++
++// In DIPs.
++constexpr float kNextTabDistance = 70;
++constexpr float kAllTabsDistance = 50;
++// A quick flick needs less; in DIPs per second.
++constexpr float kFlickDistance = 20;
++constexpr float kFlickVelocity = 500;
++// How far the website goes along if there is no tab on that side.
++constexpr float kResistance = 0.25f;
++
++}  // namespace
++
++PhoneBarSwipes::PhoneBarSwipes(BrowserWindowInterface* browser)
++    : browser_(browser) {}
++
++PhoneBarSwipes::~PhoneBarSwipes() = default;
++
++void PhoneBarSwipes::SetBar(views::View* bar) {
++  if (bar_) {
++    bar_->RemovePreTargetHandler(this);
++  }
++  bar_ = bar;
++  if (bar_) {
++    bar_->AddPreTargetHandler(this);
++  }
++}
++
++void PhoneBarSwipes::OnGestureEvent(ui::GestureEvent* event) {
++  const ui::GestureEventDetails& details = event->details();
++  switch (event->type()) {
++    case ui::EventType::kGestureScrollBegin: {
++      const views::Textfield* const address =
++          views::AsViewClass<views::Textfield>(
++              bar_->GetFocusManager()->GetFocusedView());
++      if (address && !address->GetText().empty()) {
++        // The finger moves the text that is edited.
++        return;
++      }
++      distance_ = 0;
++      swipe_ =
++          std::abs(details.scroll_x_hint()) > std::abs(details.scroll_y_hint())
++              ? Swipe::kAlong
++              : Swipe::kAway;
++      break;
++    }
++    case ui::EventType::kGestureScrollUpdate:
++      if (swipe_ == Swipe::kNone) {
++        return;
++      }
++      if (swipe_ == Swipe::kAlong) {
++        distance_ += details.scroll_x();
++        MoveWebsite();
++      } else if (swipe_ == Swipe::kAway) {
++        distance_ +=
++            phone_ui::IsBarAtTop() ? details.scroll_y() : -details.scroll_y();
++        if (distance_ > kAllTabsDistance) {
++          swipe_ = Swipe::kDone;
++          PhoneSheet::From(browser_)->Show("tabs");
++        }
++      }
++      break;
++    case ui::EventType::kGestureScrollEnd:
++    case ui::EventType::kScrollFlingStart:
++      if (swipe_ == Swipe::kNone) {
++        return;
++      }
++      Finish(event->type() == ui::EventType::kScrollFlingStart
++                 ? details.velocity_x()
++                 : 0);
++      break;
++    default:
++      return;
++  }
++  event->SetHandled();
++}
++
++int PhoneBarSwipes::GetTabBeside() const {
++  const TabStripModel* const tabs = browser_->GetTabStripModel();
++  const int index = tabs->active_index() + (distance_ < 0 ? 1 : -1);
++  return tabs->ContainsIndex(index) ? index : -1;
++}
++
++void PhoneBarSwipes::MoveWebsite() {
++  content::WebContents* const website =
++      browser_->GetTabStripModel()->GetActiveWebContents();
++  if (!website) {
++    return;
++  }
++  website_ = website->GetWeakPtr();
++  website->GetNativeView()->SetTransform(gfx::Transform::MakeTranslation(
++      GetTabBeside() == -1 ? distance_ * kResistance : distance_, 0));
++}
++
++void PhoneBarSwipes::Finish(float velocity) {
++  const bool along = swipe_ == Swipe::kAlong;
++  swipe_ = Swipe::kNone;
++  if (!along) {
++    return;
++  }
++  const bool flicked = std::abs(distance_) > kFlickDistance &&
++                       std::abs(velocity) > kFlickVelocity &&
++                       (velocity < 0) == (distance_ < 0);
++  const int next =
++      flicked || std::abs(distance_) > kNextTabDistance ? GetTabBeside() : -1;
++  if (website_) {
++    aura::Window* const window = website_->GetNativeView();
++    ui::ScopedLayerAnimationSettings animation(window->layer()->GetAnimator());
++    // Another tab is there at once.
++    animation.SetTransitionDuration(next == -1 ? base::Milliseconds(200)
++                                               : base::TimeDelta());
++    window->SetTransform(gfx::Transform());
++    website_.reset();
++  }
++  if (next != -1) {
++    browser_->GetTabStripModel()->ActivateTabAt(next);
++  }
++}
+diff --git a/chrome/browser/ui/views/phone/phone_bar_swipes.h b/chrome/browser/ui/views/phone/phone_bar_swipes.h
+new file mode 100644
+index 0000000..a65c079
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_bar_swipes.h
+@@ -0,0 +1,53 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_SWIPES_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_SWIPES_H_
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "ui/events/event_handler.h"
++
++class BrowserWindowInterface;
++
++namespace content {
++class WebContents;
++}
++
++namespace views {
++class View;
++}
++
++// Swipes that start on the bar: along it to the tab beside this one, and from
++// the edge of the screen towards its middle to all tabs.
++class PhoneBarSwipes : public ui::EventHandler {
++ public:
++  explicit PhoneBarSwipes(BrowserWindowInterface* browser);
++  ~PhoneBarSwipes() override;
++
++  // Sees the gestures on `bar` before the views in it do. Null ends that.
++  void SetBar(views::View* bar);
++
++  // ui::EventHandler:
++  void OnGestureEvent(ui::GestureEvent* event) override;
++
++ private:
++  enum class Swipe { kNone, kAlong, kAway, kDone };
++
++  // The tab that a swipe to this side brings, or -1.
++  int GetTabBeside() const;
++  // The website follows the finger.
++  void MoveWebsite();
++  void Finish(float velocity);
++
++  const raw_ptr<BrowserWindowInterface> browser_;
++  raw_ptr<views::View> bar_ = nullptr;
++  Swipe swipe_ = Swipe::kNone;
++  // Since the start of the swipe, in its direction.
++  float distance_ = 0;
++  // The website that has been moved.
++  base::WeakPtr<content::WebContents> website_;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_SWIPES_H_

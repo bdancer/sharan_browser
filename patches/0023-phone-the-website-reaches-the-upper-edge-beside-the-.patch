@@ -1,0 +1,1922 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 19:35:58 +0200
+Subject: [PATCH] phone: the website reaches the upper edge, beside the notch
+
+At the top of a page, and for as long as a header stays there, a strip in the
+header's color keeps it below the notch. It is Chromium's own top controls,
+and moves apart from the bar at the bottom.
+
+diff --git a/cc/input/browser_controls_offset_manager.cc b/cc/input/browser_controls_offset_manager.cc
+index f8c31b4..704ddac 100644
+--- a/cc/input/browser_controls_offset_manager.cc
++++ b/cc/input/browser_controls_offset_manager.cc
+@@ -154,18 +154,20 @@ BrowserControlsOffsetManager::GetOffsetTagValues() const {
+ 
+ std::pair<float, float>
+ BrowserControlsOffsetManager::TopControlsShownRatioRange() {
+-  if (top_controls_animation_.IsInitialized())
++  if (top_controls_animation_.IsInitialized()) {
+     return std::make_pair(top_controls_animation_.min_value(),
+                           top_controls_animation_.max_value());
++  }
+ 
+   return std::make_pair(0.0f, 1.0f);
+ }
+ 
+ std::pair<float, float>
+ BrowserControlsOffsetManager::BottomControlsShownRatioRange() {
+-  if (bottom_controls_animation_.IsInitialized())
++  if (bottom_controls_animation_.IsInitialized()) {
+     return std::make_pair(bottom_controls_animation_.min_value(),
+                           bottom_controls_animation_.max_value());
++  }
+ 
+   return std::make_pair(0.0f, 1.0f);
+ }
+@@ -176,8 +178,9 @@ void BrowserControlsOffsetManager::OnBrowserControlsStateUpdated(
+     bool animate) {
+   // Don't do anything if it doesn't matter which state the controls are in.
+   if (constraints == BrowserControlsState::kBoth &&
+-      current == BrowserControlsState::kBoth)
++      current == BrowserControlsState::kBoth) {
+     return;
++  }
+ 
+   // Don't do anything if there is no change in offset.
+   float final_top_shown_ratio = 1.0f;
+@@ -221,11 +224,12 @@ void BrowserControlsOffsetManager::OnBrowserControlsStateUpdated(
+     show_controls_when_scroll_completes_ = true;
+   }
+ 
+-  if (animate)
++  if (animate) {
+     SetupAnimation(direction, kShowHideMaxDurationMs);
+-  else
++  } else {
+     client().SetCurrentBrowserControlsShownRatio(final_top_shown_ratio,
+                                                  final_bottom_shown_ratio);
++  }
+ }
+ 
+ void BrowserControlsOffsetManager::OnBrowserControlsParamsChanged(
+@@ -240,6 +244,17 @@ void BrowserControlsOffsetManager::OnBrowserControlsParamsChanged(
+     return;
+   }
+ 
++  if (!animate_changes &&
++      base::FeatureList::IsEnabled(
++          features::kBrowserControlsHeightChangeCancelAnimations) &&
++      IsAnimatingHeightChange()) {
++    // Reset the animation if one of the animation has marked with
++    // `jump_to_end_on_reset`. This can be used as a signal that the current
++    // animation is going through a height change. This sets the ratios that the
++    // new ones below are made from.
++    ResetAnimations();
++  }
++
+   // We continue to update both top and bottom controls even if one has a height
+   // of 0 so that animations work properly. So here, we should preserve the
+   // ratios even if the controls height is 0.
+@@ -280,15 +295,6 @@ void BrowserControlsOffsetManager::OnBrowserControlsParamsChanged(
+     } else if (BottomControlsShownRatio() == OldBottomControlsMinShownRatio()) {
+       new_bottom_ratio = BottomControlsMinShownRatio();
+     }
+-
+-    if (base::FeatureList::IsEnabled(
+-            features::kBrowserControlsHeightChangeCancelAnimations) &&
+-        IsAnimatingHeightChange()) {
+-      // Reset the animation if one of the animation has marked with
+-      // `jump_to_end_on_reset`. This can be used as a signal that the current
+-      // animation is going through a height change.
+-      ResetAnimations();
+-    }
+   }
+ 
+   // Browser controls height change animations
+@@ -442,8 +448,9 @@ void BrowserControlsOffsetManager::SetAnimation(
+ }
+ 
+ void BrowserControlsOffsetManager::ScrollBegin() {
+-  if (pinch_gesture_active_)
++  if (pinch_gesture_active_) {
+     return;
++  }
+ 
+   if (snap_controller_) {
+     // A new scroll sequence is starting, so reset the snap controller's
+@@ -481,17 +488,20 @@ gfx::Vector2dF BrowserControlsOffsetManager::ScrollBy(
+     bool is_inertial) {
+   // If one or both of the top/bottom controls are showing, the shown ratio
+   // needs to be computed.
+-  if (!TopControlsHeight() && !BottomControlsHeight())
++  if (!TopControlsHeight() && !BottomControlsHeight()) {
+     return pending_delta;
++  }
+ 
+-  if (pinch_gesture_active_)
++  if (pinch_gesture_active_) {
+     return pending_delta;
++  }
+ 
+   if ((permitted_state() == BrowserControlsState::kShown &&
+        pending_delta.y() > 0) ||
+       (permitted_state() == BrowserControlsState::kHidden &&
+-       pending_delta.y() < 0))
++       pending_delta.y() < 0)) {
+     return pending_delta;
++  }
+ 
+   if (snap_controller_) {
+     ApplySnapHint(snap_controller_->OnScrollUpdate(pending_delta, is_inertial));
+@@ -503,6 +513,10 @@ gfx::Vector2dF BrowserControlsOffsetManager::ScrollBy(
+ 
+ gfx::Vector2dF BrowserControlsOffsetManager::ScrollByPrecise(
+     const gfx::Vector2dF& pending_delta) {
++  if (ScrollsControlsApart()) {
++    return ScrollControlsApart(pending_delta);
++  }
++
+   // Scroll the page up before expanding the browser controls if
+   // OnlyExpandTopControlsAtPageTop() returns true.
+   float viewport_offset_y = client().ViewportScrollOffset().y();
+@@ -573,6 +587,66 @@ gfx::Vector2dF BrowserControlsOffsetManager::ScrollByPrecise(
+   return pending_delta - applied_delta;
+ }
+ 
++bool BrowserControlsOffsetManager::ScrollsControlsApart() const {
++  return client().OnlyExpandTopControlsAtPageTop() && BottomControlsHeight();
++}
++
++gfx::Vector2dF BrowserControlsOffsetManager::ScrollControlsApart(
++    const gfx::Vector2dF& pending_delta) {
++  // A change of the min-height goes on while the finger moves.
++  const bool top_is_animated = IsAnimatingHeightChange();
++  if (!top_is_animated) {
++    ResetAnimations();
++  }
++
++  // Upwards, the top controls get what the page leaves.
++  const float delta = pending_delta.y();
++  const float top_delta =
++      delta < 0.0f ? std::min(0.0f, delta + client().ViewportScrollOffset().y())
++                   : delta;
++  const float old_top_offset = ContentTopOffset();
++  const float top_ratio =
++      top_is_animated || !TopControlsHeight()
++          ? TopControlsShownRatio()
++          : std::clamp((old_top_offset - top_delta) / TopControlsHeight(),
++                       TopControlsMinShownRatio(), 1.0f);
++  const float bottom_ratio =
++      std::clamp((ContentBottomOffset() - delta) / BottomControlsHeight(),
++                 BottomControlsMinShownRatio(), 1.0f);
++  accumulated_scroll_delta_ += delta;
++  client().SetCurrentBrowserControlsShownRatio(top_ratio, bottom_ratio);
++  return pending_delta -
++         gfx::Vector2dF(0.0f, old_top_offset - ContentTopOffset());
++}
++
++void BrowserControlsOffsetManager::FinishControlsApart() {
++  auto finish = [this](BrowserControlsAnimation& animation, float ratio,
++                       float min_ratio) {
++    if (animation.IsInitialized() || ratio == min_ratio || ratio == 1.0f) {
++      return;
++    }
++    const float shown = NormalizeShownRatio(ratio, min_ratio);
++    const bool show =
++        shown >= 1.0f - controls_hide_threshold_ ||
++        (shown > controls_show_threshold_ && accumulated_scroll_delta_ <= 0.0f);
++    animation.Initialize(
++        show ? BrowserControlsAnimation::Direction::kShowingControls
++             : BrowserControlsAnimation::Direction::kHidingControls,
++        ratio, show ? ratio + 1.0f : ratio - 1.0f,
++        base::Milliseconds(kShowHideMaxDurationMs),
++        /*jump_to_end_on_reset=*/false,
++        BrowserControlsAnimation::Curve(gfx::Tween::LINEAR));
++    animation.SetBounds(min_ratio, 1.0f);
++  };
++  finish(top_controls_animation_, TopControlsShownRatio(),
++         TopControlsMinShownRatio());
++  finish(bottom_controls_animation_, BottomControlsShownRatio(),
++         BottomControlsMinShownRatio());
++  if (HasAnimation()) {
++    client().DidChangeBrowserControlsPosition();
++  }
++}
++
+ void BrowserControlsOffsetManager::ApplySnapHint(
+     std::optional<BrowserControlsSnapHint> hint) {
+   if (!hint || HasAnimation()) {
+@@ -638,8 +712,9 @@ void BrowserControlsOffsetManager::ApplySnapHint(
+ 
+ void BrowserControlsOffsetManager::ScrollEnd(
+     const gfx::Vector2dF& compensated_scroll_delta) {
+-  if (pinch_gesture_active_)
++  if (pinch_gesture_active_) {
+     return;
++  }
+ 
+   if (snap_controller_) {
+     // Triggering the snap animation on scroll end allows the user to hide the
+@@ -651,6 +726,11 @@ void BrowserControlsOffsetManager::ScrollEnd(
+     return;
+   }
+ 
++  if (ScrollsControlsApart()) {
++    FinishControlsApart();
++    return;
++  }
++
+   // If the user scrolled up but scroll delta was compensated for latency, the
+   // controls should still be shown when the scroll completes if it would have
+   // been shown otherwise. Both top and bottom controls' animation is triggered
+@@ -692,6 +772,10 @@ void BrowserControlsOffsetManager::ScrollEnd(
+ void BrowserControlsOffsetManager::PinchBegin() {
+   DCHECK(!pinch_gesture_active_);
+   pinch_gesture_active_ = true;
++  if (ScrollsControlsApart()) {
++    FinishControlsApart();
++    return;
++  }
+   StartAnimationIfNecessary();
+ }
+ 
+@@ -713,12 +797,14 @@ gfx::Vector2dF BrowserControlsOffsetManager::Animate(
+   float old_bottom_offset = ContentBottomOffset();
+   std::optional<float> new_top_ratio =
+       top_controls_animation_.Tick(monotonic_time);
+-  if (!new_top_ratio.has_value())
++  if (!new_top_ratio.has_value()) {
+     new_top_ratio = TopControlsShownRatio();
++  }
+   std::optional<float> new_bottom_ratio =
+       bottom_controls_animation_.Tick(monotonic_time);
+-  if (!new_bottom_ratio.has_value())
++  if (!new_bottom_ratio.has_value()) {
+     new_bottom_ratio = BottomControlsShownRatio();
++  }
+ 
+   // Upon completion, the animation object is reset and is no longer
+   // initialized.
+diff --git a/cc/input/browser_controls_offset_manager.h b/cc/input/browser_controls_offset_manager.h
+index fb41829..25e8359 100644
+--- a/cc/input/browser_controls_offset_manager.h
++++ b/cc/input/browser_controls_offset_manager.h
+@@ -109,6 +109,12 @@ class CC_EXPORT BrowserControlsOffsetManager
+ 
+   gfx::Vector2dF ScrollByPrecise(const gfx::Vector2dF& pending_delta);
+ 
++  // Whether the top controls, if there are any, are shown at the top of the page
++  // only, while the bottom controls come back with any scroll upwards.
++  bool ScrollsControlsApart() const;
++  gfx::Vector2dF ScrollControlsApart(const gfx::Vector2dF& pending_delta);
++  void FinishControlsApart();
++
+   // Accumulated scroll delta since last baseline reset
+   float accumulated_scroll_delta_;
+ 
+diff --git a/cc/input/browser_controls_offset_manager_interface.cc b/cc/input/browser_controls_offset_manager_interface.cc
+index c004c1c..515953e 100644
+--- a/cc/input/browser_controls_offset_manager_interface.cc
++++ b/cc/input/browser_controls_offset_manager_interface.cc
+@@ -93,7 +93,7 @@ BrowserControlsMetadata BrowserControlsOffsetManagerInterface::GetMetadata()
+   metadata.top_controls_height = TopControlsHeight();
+   metadata.top_controls_shown_ratio =
+       std::clamp(TopControlsShownRatio(), 0.0f, 1.0f);
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_LINUX)
+   metadata.bottom_controls_height = BottomControlsHeight();
+   metadata.bottom_controls_shown_ratio =
+       std::clamp(BottomControlsShownRatio(), 0.0f, 1.0f);
+diff --git a/cc/mojom/render_frame_metadata.mojom b/cc/mojom/render_frame_metadata.mojom
+index 73d473a..38dfe97 100644
+--- a/cc/mojom/render_frame_metadata.mojom
++++ b/cc/mojom/render_frame_metadata.mojom
+@@ -34,16 +34,16 @@ struct BrowserControlsMetadata {
+ 
+   // Used to position Android/iOS bottom bar, whose position is computed by the
+   // renderer compositor.
+-  [EnableIf=is_android|is_ios]
++  [EnableIf=is_android|is_ios|is_linux]
+   float bottom_controls_height;
+ 
+-  [EnableIf=is_android|is_ios]
++  [EnableIf=is_android|is_ios|is_linux]
+   float bottom_controls_shown_ratio;
+ 
+-  [EnableIf=is_android|is_ios]
++  [EnableIf=is_android|is_ios|is_linux]
+   float top_controls_min_height_offset;
+ 
+-  [EnableIf=is_android|is_ios]
++  [EnableIf=is_android|is_ios|is_linux]
+   float bottom_controls_min_height_offset;
+ };
+ 
+diff --git a/cc/mojom/render_frame_metadata_mojom_traits.cc b/cc/mojom/render_frame_metadata_mojom_traits.cc
+index d2e6bc6..1685f21 100644
+--- a/cc/mojom/render_frame_metadata_mojom_traits.cc
++++ b/cc/mojom/render_frame_metadata_mojom_traits.cc
+@@ -55,7 +55,7 @@ bool StructTraits<cc::mojom::BrowserControlsMetadataDataView,
+     SetFailedCheckCrashKey("top_controls_shown_ratio");
+     return false;
+   }
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_LINUX)
+   const float bottom_controls_height = data.bottom_controls_height();
+   if (!std::isfinite(bottom_controls_height) || bottom_controls_height < 0.f) {
+     SetFailedCheckCrashKey("bottom_controls_height");
+@@ -85,7 +85,7 @@ bool StructTraits<cc::mojom::BrowserControlsMetadataDataView,
+ 
+   out->top_controls_height = top_controls_height;
+   out->top_controls_shown_ratio = top_controls_shown_ratio;
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_LINUX)
+   out->bottom_controls_height = bottom_controls_height;
+   out->bottom_controls_shown_ratio = bottom_controls_shown_ratio;
+   out->top_controls_min_height_offset = top_controls_min_height_offset;
+diff --git a/cc/mojom/render_frame_metadata_mojom_traits.h b/cc/mojom/render_frame_metadata_mojom_traits.h
+index deeee13..f28d6e0 100644
+--- a/cc/mojom/render_frame_metadata_mojom_traits.h
++++ b/cc/mojom/render_frame_metadata_mojom_traits.h
+@@ -45,7 +45,7 @@ struct COMPONENT_EXPORT(CC_SHARED_MOJOM_TRAITS)
+     return metadata.top_controls_shown_ratio;
+   }
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_LINUX)
+   static float bottom_controls_height(
+       const cc::BrowserControlsMetadata& metadata) {
+     return metadata.bottom_controls_height;
+diff --git a/cc/trees/render_frame_metadata.cc b/cc/trees/render_frame_metadata.cc
+index 3094ce4..ade896a 100644
+--- a/cc/trees/render_frame_metadata.cc
++++ b/cc/trees/render_frame_metadata.cc
+@@ -58,7 +58,7 @@ bool BrowserControlsMetadata::operator==(
+     const BrowserControlsMetadata& other) const {
+   return top_controls_height == other.top_controls_height &&
+          top_controls_shown_ratio == other.top_controls_shown_ratio
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_LINUX)
+          && bottom_controls_height == other.bottom_controls_height &&
+          bottom_controls_shown_ratio == other.bottom_controls_shown_ratio &&
+          top_controls_min_height_offset ==
+diff --git a/cc/trees/render_frame_metadata.h b/cc/trees/render_frame_metadata.h
+index 8fd6c3a..89cb091 100644
+--- a/cc/trees/render_frame_metadata.h
++++ b/cc/trees/render_frame_metadata.h
+@@ -53,7 +53,7 @@ struct CC_EXPORT BrowserControlsMetadata {
+   float top_controls_height = 0.f;
+   float top_controls_shown_ratio = 0.f;
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_LINUX)
+   // Used to position Android bottom bar, whose position is computed by the
+   // renderer compositor.
+   float bottom_controls_height = 0.f;
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 1f52f58..df29d08 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1071,6 +1071,9 @@ source_set("core") {
+   }
+ 
+   deps = [
++    "//chrome/browser/ui/phone:phone_page",
++    "//chrome/common/phone:mojom",
++    "//chrome/common/phone:switch",
+     ":active_use_util",
+     ":after_startup_task_utils",
+     ":bad_message",
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 63249f3..e1d92fa 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -246,6 +246,7 @@
+ #include "chrome/common/env_vars.h"
+ #include "chrome/common/google_url_loader_throttle.h"
+ #include "chrome/common/logging_chrome.h"
++#include "chrome/common/phone/phone_switch.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/common/profiler/main_thread_stack_sampling_profiler.h"
+ #include "chrome/common/profiler/process_type.h"
+@@ -3273,6 +3274,7 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+     static const char* const kSwitchNames[] = {
+         autofill::switches::kIgnoreAutocompleteOffForAutofill,
+         autofill::switches::kShowAutofillSignatures,
++        phone_ui::kPhoneUiSwitch,
+ #if BUILDFLAG(IS_CHROMEOS)
+         ash::switches::kShortMergeSessionTimeoutForTest,  // For tests only.
+ #endif
+diff --git a/chrome/browser/chrome_content_browser_client_receiver_bindings.cc b/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
+index 98945fa..7ac05b3 100644
+--- a/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
++++ b/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
+@@ -123,6 +123,7 @@
+ 
+ #if BUILDFLAG(ENABLE_PDF)
+ #include "chrome/browser/ui/pdf/chrome_pdf_document_helper_client.h"
++#include "chrome/browser/ui/phone/phone_page.h"
+ #include "components/pdf/browser/pdf_document_helper.h"
+ #endif
+ 
+@@ -383,6 +384,8 @@ void ChromeContentBrowserClient::
+                                                      associated_registry);
+   }
+ 
++  associated_registry.AddInterface<chrome::mojom::PhonePage>(
++      base::BindRepeating(&PhonePage::Bind, &render_frame_host));
+   associated_registry.AddInterface<autofill::mojom::AutofillDriver>(
+       base::BindRepeating(
+           &autofill::ContentAutofillDriverFactory::BindAutofillDriver,
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+index 561cc08..afc6891 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -443,12 +443,38 @@ void BrowserWebContentsDelegate::SetTopControlsShownRatio(
+   window_->SetTopControlsShownRatio(web_contents, ratio);
+ }
+ 
++void BrowserWebContentsDelegate::SetBottomControlsShownRatio(
++    content::WebContents* web_contents,
++    float ratio) {
++  if (PhoneBarSlide* const phone = PhoneBarSlide::From(&*browser_)) {
++    phone->SetBarShownRatio(web_contents, ratio);
++  }
++}
++
+ int BrowserWebContentsDelegate::GetTopControlsHeight() {
++  if (const PhoneBarSlide* const phone = PhoneBarSlide::From(&*browser_)) {
++    return phone->GetStripHeight();
++  }
+   return window_->GetTopControlsHeight();
+ }
+ 
++int BrowserWebContentsDelegate::GetTopControlsMinHeight() {
++  const PhoneBarSlide* const phone = PhoneBarSlide::From(&*browser_);
++  return phone ? phone->GetMinStripHeight() : 0;
++}
++
++bool BrowserWebContentsDelegate::ShouldAnimateBrowserControlsHeightChanges() {
++  const PhoneBarSlide* const phone = PhoneBarSlide::From(&*browser_);
++  return phone && phone->AnimatesStrip();
++}
++
++bool BrowserWebContentsDelegate::OnlyExpandTopControlsAtPageTop() {
++  return PhoneBarSlide::From(&*browser_);
++}
++
+ int BrowserWebContentsDelegate::GetBottomControlsHeight() {
+-  return PhoneBarSlide::GetBottomControlsHeight(&*browser_, &*window_);
++  const PhoneBarSlide* const phone = PhoneBarSlide::From(&*browser_);
++  return phone ? phone->GetBarHeight() : 0;
+ }
+ 
+ bool BrowserWebContentsDelegate::DoBrowserControlsShrinkRendererSize(
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+index 51a3204..fe1a7f2 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+@@ -71,8 +71,13 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+   void CancelKeyboardLockRequest(content::WebContents* web_contents) override;
+   void SetTopControlsShownRatio(content::WebContents* web_contents,
+                                 float ratio) override;
++  void SetBottomControlsShownRatio(content::WebContents* web_contents,
++                                   float ratio) override;
+   int GetTopControlsHeight() override;
++  int GetTopControlsMinHeight() override;
+   int GetBottomControlsHeight() override;
++  bool ShouldAnimateBrowserControlsHeightChanges() override;
++  bool OnlyExpandTopControlsAtPageTop() override;
+   bool DoBrowserControlsShrinkRendererSize(
+       content::WebContents* contents) override;
+   int GetVirtualKeyboardHeight(content::WebContents* contents) override;
+diff --git a/chrome/browser/ui/phone/BUILD.gn b/chrome/browser/ui/phone/BUILD.gn
+index ddf93b3..174275b 100644
+--- a/chrome/browser/ui/phone/BUILD.gn
++++ b/chrome/browser/ui/phone/BUILD.gn
+@@ -22,6 +22,7 @@ source_set("phone_theme") {
+   ]
+   public_deps = [ "//skia" ]
+   deps = [
++    ":phone_ui",
+     "//base",
+     "//components/dbus",
+     "//dbus",
+@@ -30,10 +31,31 @@ source_set("phone_theme") {
+   ]
+ }
+ 
++source_set("phone_page") {
++  sources = [
++    "phone_page.cc",
++    "phone_page.h",
++  ]
++  public_deps = [
++    "//base",
++    "//chrome/common/phone:mojom",
++    "//content/public/browser",
++    "//mojo/public/cpp/bindings",
++    "//skia",
++  ]
++  deps = [
++    ":phone_ui",
++    "//third_party/blink/public:blink_headers",
++    "//third_party/blink/public/mojom:mojom_platform",
++    "//ui/gfx/geometry",
++  ]
++}
++
+ source_set("phone_ui") {
+   sources = [
+     "phone_ui.cc",
+     "phone_ui.h",
+   ]
++  public_deps = [ "//chrome/common/phone:switch" ]
+   deps = [ "//base" ]
+ }
+diff --git a/chrome/browser/ui/phone/phone_page.cc b/chrome/browser/ui/phone/phone_page.cc
+new file mode 100644
+index 0000000..0171c11
+--- /dev/null
++++ b/chrome/browser/ui/phone/phone_page.cc
+@@ -0,0 +1,71 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/phone/phone_page.h"
++
++#include <utility>
++
++#include "base/no_destructor.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
++#include "mojo/public/cpp/bindings/associated_remote.h"
++#include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
++#include "third_party/blink/public/mojom/page/display_cutout.mojom.h"
++#include "ui/gfx/geometry/insets.h"
++
++namespace {
++
++using Callbacks = base::RepeatingCallbackList<void(content::WebContents*)>;
++
++Callbacks& GetCallbacks() {
++  static base::NoDestructor<Callbacks> callbacks;
++  return *callbacks;
++}
++
++}  // namespace
++
++PhonePage::PhonePage(content::RenderFrameHost* frame)
++    : content::DocumentUserData<PhonePage>(frame) {}
++
++PhonePage::~PhonePage() = default;
++
++// static
++void PhonePage::Bind(
++    content::RenderFrameHost* frame,
++    mojo::PendingAssociatedReceiver<chrome::mojom::PhonePage> receiver) {
++  PhonePage* const page = GetOrCreateForCurrentDocument(frame);
++  page->receiver_.reset();
++  page->receiver_.Bind(std::move(receiver));
++}
++
++// static
++const chrome::mojom::PhonePageTop& PhonePage::GetTop(
++    content::WebContents* contents) {
++  static const base::NoDestructor<chrome::mojom::PhonePageTop> unknown;
++  const PhonePage* const page =
++      GetForCurrentDocument(contents->GetPrimaryMainFrame());
++  return page ? page->top_ : *unknown;
++}
++
++// static
++base::CallbackListSubscription PhonePage::AddCallback(
++    base::RepeatingCallback<void(content::WebContents*)> callback) {
++  return GetCallbacks().Add(std::move(callback));
++}
++
++void PhonePage::TopChanged(chrome::mojom::PhonePageTopPtr top) {
++  if (top->covers_notch && !top_.covers_notch) {
++    mojo::AssociatedRemote<blink::mojom::DisplayCutoutClient> client;
++    render_frame_host().GetRemoteAssociatedInterfaces()->GetInterface(&client);
++    client->SetSafeArea(gfx::Insets::TLBR(phone_ui::NotchBottom(), 0, 0, 0));
++  }
++  top_ = *top;
++  if (render_frame_host().IsInPrimaryMainFrame()) {
++    GetCallbacks().Notify(
++        content::WebContents::FromRenderFrameHost(&render_frame_host()));
++  }
++}
++
++DOCUMENT_USER_DATA_KEY_IMPL(PhonePage);
+diff --git a/chrome/browser/ui/phone/phone_page.h b/chrome/browser/ui/phone/phone_page.h
+new file mode 100644
+index 0000000..53a664c
+--- /dev/null
++++ b/chrome/browser/ui/phone/phone_page.h
+@@ -0,0 +1,52 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_PHONE_PHONE_PAGE_H_
++#define CHROME_BROWSER_UI_PHONE_PHONE_PAGE_H_
++
++#include "base/callback_list.h"
++#include "base/functional/callback_forward.h"
++#include "chrome/common/phone/phone_page.mojom.h"
++#include "content/public/browser/document_user_data.h"
++#include "mojo/public/cpp/bindings/associated_receiver.h"
++#include "mojo/public/cpp/bindings/pending_associated_receiver.h"
++
++namespace content {
++class RenderFrameHost;
++class WebContents;
++}  // namespace content
++
++// What the document of a main frame has at its top, as its renderer reports it.
++// See chrome/renderer/phone/phone_page_observer.h.
++class PhonePage : public content::DocumentUserData<PhonePage>,
++                  public chrome::mojom::PhonePage {
++ public:
++  ~PhonePage() override;
++
++  static void Bind(
++      content::RenderFrameHost* frame,
++      mojo::PendingAssociatedReceiver<chrome::mojom::PhonePage> receiver);
++
++  // Of the document that `contents` shows.
++  static const chrome::mojom::PhonePageTop& GetTop(
++      content::WebContents* contents);
++
++  // `callback` runs when the top of the document that is shown has changed.
++  static base::CallbackListSubscription AddCallback(
++      base::RepeatingCallback<void(content::WebContents*)> callback);
++
++  // chrome::mojom::PhonePage:
++  void TopChanged(chrome::mojom::PhonePageTopPtr top) override;
++
++ private:
++  friend class content::DocumentUserData<PhonePage>;
++  explicit PhonePage(content::RenderFrameHost* frame);
++
++  chrome::mojom::PhonePageTop top_;
++  mojo::AssociatedReceiver<chrome::mojom::PhonePage> receiver_{this};
++
++  DOCUMENT_USER_DATA_KEY_DECL();
++};
++
++#endif  // CHROME_BROWSER_UI_PHONE_PHONE_PAGE_H_
+diff --git a/chrome/browser/ui/phone/phone_theme.cc b/chrome/browser/ui/phone/phone_theme.cc
+index cc2f707..da3839f 100644
+--- a/chrome/browser/ui/phone/phone_theme.cc
++++ b/chrome/browser/ui/phone/phone_theme.cc
+@@ -4,9 +4,12 @@
+ 
+ #include "chrome/browser/ui/phone/phone_theme.h"
+ 
++#include <algorithm>
++#include <iterator>
+ #include <optional>
+ #include <string>
+ #include <string_view>
++#include <vector>
+ 
+ #include "base/functional/bind.h"
+ #include "base/json/json_reader.h"
+@@ -16,8 +19,10 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/values.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "components/dbus/thread_linux/dbus_thread_linux.h"
+ #include "components/dbus/utils/connect_to_signal.h"
+ #include "dbus/bus.h"
+@@ -32,6 +37,9 @@ namespace {
+ // Written by the home screen: a JSON object with "#RRGGBB" or "#AARRGGBB".
+ constexpr std::string_view kKey = "/apps/phone-home/colors";
+ 
++// Written here: true or false.
++constexpr std::string_view kTopIsLightKey = "/apps/helium/top-is-light";
++
+ // Tokyo Night, for a phone without that home screen.
+ constexpr PhoneColors kDefault = {.page = 0xFF16161E,
+                                   .bar = 0xFF1F202D,
+@@ -111,14 +119,18 @@ std::optional<PhoneColors> ParseTheme(std::string_view json) {
+                      .is_light = is_light};
+ }
+ 
++// Blocks. The library of dconf is not part of the browser, its command is part
++// of Sailfish. LD_LIBRARY_PATH holds libraries that are only for the browser.
++bool RunDconf(std::vector<std::string> arguments, std::string* output) {
++  std::vector<std::string> command = {"env", "-u", "LD_LIBRARY_PATH", "dconf"};
++  std::ranges::move(arguments, std::back_inserter(command));
++  return base::GetAppOutput(command, output);
++}
++
+ // Blocks.
+ PhoneColors ReadTheme() {
+-  // The library of dconf is not part of the browser, its command is part of
+-  // Sailfish. LD_LIBRARY_PATH holds libraries that are only for the browser.
+   std::string output;
+-  if (!base::GetAppOutput(
+-          {"env", "-u", "LD_LIBRARY_PATH", "dconf", "read", std::string(kKey)},
+-          &output)) {
++  if (!RunDconf({"read", std::string(kKey)}, &output)) {
+     LOG(WARNING) << "dconf does not answer, the theme is the default one";
+     return kDefault;
+   }
+@@ -198,6 +210,9 @@ class PhoneSettingsProvider : public ui::OsSettingsProvider {
+     }
+     was_read_ = true;
+     colors_ = colors;
++    if (phone_ui::IsBarAtTop()) {
++      PublishTopIsLight(colors.is_light);
++    }
+     NotifyOnSettingsChanged(/*force_notify=*/true);
+   }
+ 
+@@ -210,3 +225,24 @@ class PhoneSettingsProvider : public ui::OsSettingsProvider {
+ const PhoneColors& GetPhoneColors(bool is_private) {
+   return is_private ? kPrivate : PhoneSettingsProvider::GetInstance().colors();
+ }
++
++void PublishTopIsLight(bool is_light) {
++  static std::optional<bool> published;
++  if (published == is_light) {
++    return;
++  }
++  published = is_light;
++  // One after the other, or the older value could be the last one written.
++  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
++      base::ThreadPool::CreateSequencedTaskRunner(
++          {base::MayBlock(), base::TaskPriority::USER_VISIBLE}));
++  (*runner)->PostTask(FROM_HERE,
++                      base::BindOnce(
++                          [](bool is_light) {
++                            std::string output;
++                            RunDconf({"write", std::string(kTopIsLightKey),
++                                      is_light ? "true" : "false"},
++                                     &output);
++                          },
++                          is_light));
++}
+diff --git a/chrome/browser/ui/phone/phone_theme.h b/chrome/browser/ui/phone/phone_theme.h
+index 5e56ba8..7c5042b 100644
+--- a/chrome/browser/ui/phone/phone_theme.h
++++ b/chrome/browser/ui/phone/phone_theme.h
+@@ -28,4 +28,8 @@ struct PhoneColors {
+ // Private windows have colors of their own.
+ const PhoneColors& GetPhoneColors(bool is_private);
+ 
++// Tells the home screen whether the top of the window is light, so that the
++// clock and the battery beside the notch can be dark there.
++void PublishTopIsLight(bool is_light);
++
+ #endif  // CHROME_BROWSER_UI_PHONE_PHONE_THEME_H_
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+index 79ab3fa..fd4fa5d 100644
+--- a/chrome/browser/ui/phone/phone_ui.h
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_UI_PHONE_PHONE_UI_H_
+ #define CHROME_BROWSER_UI_PHONE_PHONE_UI_H_
+ 
++#include "chrome/common/phone/phone_switch.h"
++
+ // The one switch of the phone interface and its measurements. Without
+ // --phone-ui nothing in here has an effect and the desktop layout is untouched.
+ // All sizes are in DIPs, for the 1032 px wide screen at a scale of 2.5.
+@@ -13,7 +15,7 @@ namespace phone_ui {
+ // --phone-ui        the window has the area that the phone's shell leaves it,
+ //                   which starts below the notch.
+ // --phone-ui=full   the window covers the whole screen, notch included.
+-inline constexpr char kPhoneUiSwitch[] = "phone-ui";
++// The switch itself is in chrome/common/phone/phone_switch.h.
+ // The address bar is at the bottom, unless this is given.
+ inline constexpr char kBarAtTopSwitch[] = "phone-bar-top";
+ 
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index d9db279..7270c37 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -1404,7 +1404,7 @@ gfx::Rect BrowserView::GetFindBarBoundingBox() const {
+   }
+ 
+   contents_bounds.Inset(
+-      gfx::Insets::TLBR(phone_ui::IsBarAtBottom() ? phone_ui::kNotchGap : 0, 0,
++      gfx::Insets::TLBR(phone_ui::IsBarAtBottom() ? phone_ui::SafeTop() : 0, 0,
+                         0, gfx::scrollbar_size()));
+   return multi_contents_view_->GetMirroredRect(contents_bounds);
+ }
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+index 9f75266..70afb16 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+@@ -43,15 +43,15 @@ BrowserViewPhoneLayoutImpl::CalculateProposedLayout(
+   if (views().window_scrim) {
+     layout.AddChild(views().window_scrim, params.visual_client_area);
+   }
+-  // Seen only beside the notch.
++  // Seen only beside the notch, above an infobar.
+   if (IsParentedTo(views().main_background_region, views().browser_view)) {
+     layout.AddChild(views().main_background_region, params.visual_client_area,
+                     true);
+   }
+ 
+-  // A website or video in full screen gets everything, beside the notch too.
+-  const bool bar_visible = delegate().IsToolbarVisible();
+-  if (bar_visible && !phone_ui::IsBarAtTop()) {
++  // The website gets everything, beside the notch too: PhoneBarSlide keeps its
++  // top below the notch. An infobar has to be below it as well.
++  if (delegate().IsInfobarVisible() && !phone_ui::IsBarAtTop()) {
+     params.Inset(gfx::Insets::TLBR(phone_ui::NotchBottom(), 0, 0, 0));
+   }
+ 
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index 3e55ec5..cf709f3 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -10,9 +10,9 @@ source_set("phone_bar") {
+     "phone_bar_swipes.h",
+   ]
+   public_deps = [
++    ":phone_sheet",
+     "//base",
+     "//chrome/browser/ui/tabs:tab_strip_model_observer",
+-    ":phone_sheet",
+     "//chrome/browser/ui/views/toolbar:toolbar_button",
+     "//ui/base/metadata",
+     "//ui/events",
+@@ -127,19 +127,24 @@ source_set("phone_bar_slide") {
+     "//chrome/browser/ui/tabs:tab_strip_model_observer",
+     "//chrome/browser/ui/views/frame:top_controls_slide_controller",
+     "//content/public/browser",
++    "//ui/base/unowned_user_data",
++    "//ui/compositor",
++    "//ui/views",
+   ]
+   deps = [
++    ":phone_sheet",
+     "//cc",
+     "//chrome/browser/ui:browser_window_header",
+     "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/phone:phone_page",
++    "//chrome/browser/ui/phone:phone_theme",
+     "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//chrome/browser/ui/views/frame:multi_contents_view",
+     "//chrome/browser/ui/views/frame:top_container_view",
+     "//ui/aura",
+-    "//ui/compositor",
++    "//ui/gfx:color_utils",
+     "//ui/gfx/geometry",
+-    "//ui/views",
+   ]
+ }
+diff --git a/chrome/browser/ui/views/phone/phone_bar_slide.cc b/chrome/browser/ui/views/phone/phone_bar_slide.cc
+index 081ba80..5988af2 100644
+--- a/chrome/browser/ui/views/phone/phone_bar_slide.cc
++++ b/chrome/browser/ui/views/phone/phone_bar_slide.cc
+@@ -7,26 +7,46 @@
+ #include <cmath>
+ #include <optional>
+ 
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/trace_event/trace_event.h"
+ #include "cc/input/browser_controls_offset_tag_modifications.h"
+ #include "cc/input/browser_controls_state.h"
+-#include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/phone/phone_page.h"
++#include "chrome/browser/ui/phone/phone_theme.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
++#include "chrome/browser/ui/views/phone/phone_sheet.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/aura/window.h"
+ #include "ui/aura/window_tree_host.h"
+ #include "ui/compositor/layer.h"
++#include "ui/gfx/color_utils.h"
++#include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/size_f.h"
+ #include "ui/gfx/geometry/transform.h"
+ 
++namespace {
++
++// How phone.css darkens the website behind the menu and the shield.
++constexpr SkColor kDim = SkColorSetA(SK_ColorBLACK, 0x99);
++
++}  // namespace
++
++DEFINE_USER_DATA(PhoneBarSlide);
++
+ PhoneBarSlide::PhoneBarSlide(BrowserView* browser_view)
+-    : browser_view_(browser_view) {
++    : browser_view_(browser_view),
++      user_data_(browser_view->browser()->GetUnownedUserDataHost(), *this) {
+   // The bar needs a layer above the website's. Views are stacked in the order
+   // of the children; the layers of websites follow it.
+   views::View* const bar = browser_view_->top_container();
+@@ -35,6 +55,20 @@ PhoneBarSlide::PhoneBarSlide(BrowserView* browser_view)
+       bar,
+       browser_view_->GetIndexOf(browser_view_->multi_contents_view()).value());
+ 
++  page_top_subscription_ = PhonePage::AddCallback(base::BindRepeating(
++      &PhoneBarSlide::OnPageTopChanged, base::Unretained(this)));
++  widget_.Observe(browser_view_->GetWidget());
++  if (PhoneSheet* const sheet = PhoneSheet::From(browser_view_->browser())) {
++    sheet->SetChangeCallback(base::BindRepeating(&PhoneBarSlide::UpdateTop,
++                                                 weak_factory_.GetWeakPtr()));
++  }
++
++  // Not only OnWidgetActivationChanged(): private tabs have a window of their
++  // own, and Sailfish's compositor does not say which one is active.
++  active_subscription_ = browser_view_->browser()->RegisterDidBecomeActive(
++      base::IgnoreArgs<BrowserWindowInterface*>(base::BindRepeating(
++          &PhoneBarSlide::UpdateTop, base::Unretained(this))));
++
+   TabStripModel* const tabs = browser_view_->browser()->GetTabStripModel();
+   tabs->AddObserver(this);
+   Observe(tabs->GetActiveWebContents());
+@@ -43,16 +77,37 @@ PhoneBarSlide::PhoneBarSlide(BrowserView* browser_view)
+ PhoneBarSlide::~PhoneBarSlide() = default;
+ 
+ // static
+-int PhoneBarSlide::GetBottomControlsHeight(BrowserWindowInterface* browser,
+-                                           BrowserWindow* window) {
+-  if (!phone_ui::IsEnabled() || phone_ui::IsBarAtTop() ||
+-      browser->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL ||
+-      !window || !window->GetNativeWindow() || window->IsFullscreen()) {
++PhoneBarSlide* PhoneBarSlide::From(BrowserWindowInterface* browser) {
++  return Get(browser->GetUnownedUserDataHost());
++}
++
++int PhoneBarSlide::GetBarHeight() const {
++  return browser_view_->IsFullscreen() ? 0 : ToPixels(phone_ui::BarHeight());
++}
++
++int PhoneBarSlide::GetStripHeight() const {
++  // Below an infobar, the website does not reach the notch.
++  if (browser_view_->IsFullscreen() ||
++      browser_view_->multi_contents_view()->y() > 0 ||
++      (web_contents() && PhonePage::GetTop(web_contents()).covers_notch)) {
+     return 0;
+   }
+-  const aura::WindowTreeHost* const host = window->GetNativeWindow()->GetHost();
+-  return host ? std::lround(phone_ui::BarHeight() * host->device_scale_factor())
+-              : 0;
++  return ToPixels(phone_ui::NotchBottom());
++}
++
++int PhoneBarSlide::GetMinStripHeight() const {
++  return web_contents() && PhonePage::GetTop(web_contents()).is_fixed
++             ? GetStripHeight()
++             : 0;
++}
++
++void PhoneBarSlide::SetBarShownRatio(content::WebContents* contents,
++                                     float ratio) {
++  if (contents != web_contents() || ratio == shown_ratio_) {
++    return;
++  }
++  MoveBar(ratio);
++  Settle();
+ }
+ 
+ bool PhoneBarSlide::IsEnabled() const {
+@@ -64,11 +119,15 @@ float PhoneBarSlide::GetShownRatio() const {
+ }
+ 
+ void PhoneBarSlide::SetShownRatio(content::WebContents* contents, float ratio) {
+-  if (contents != web_contents() || ratio == shown_ratio_) {
+-    return;
++  // Also without a new ratio: the height may be a new one, or the view.
++  if (contents == web_contents()) {
++    const bool was_shown = strip_ratio_ > 0.5f;
++    strip_ratio_ = ratio;
++    MoveWebsite();
++    if (was_shown != (strip_ratio_ > 0.5f)) {
++      UpdateTop();
++    }
+   }
+-  MoveBar(ratio);
+-  Settle();
+ }
+ 
+ void PhoneBarSlide::OnBrowserFullscreenStateWillChange(
+@@ -106,6 +165,17 @@ void PhoneBarSlide::OnTabStripModelChanged(
+   scrolling_ = false;
+   Observe(selection.new_contents);
+   Show();
++  // It was laid out with what the former tab has at its top.
++  LayOutWebsite();
++}
++
++void PhoneBarSlide::OnWidgetActivationChanged(views::Widget* widget,
++                                              bool active) {
++  UpdateTop();
++}
++
++void PhoneBarSlide::OnWidgetThemeChanged(views::Widget* widget) {
++  UpdateTop();
+ }
+ 
+ void PhoneBarSlide::DidFinishNavigation(content::NavigationHandle* handle) {
+@@ -122,14 +192,31 @@ void PhoneBarSlide::PrimaryMainFrameRenderProcessGone(
+   Show();
+ }
+ 
++void PhoneBarSlide::DidChangeThemeColor() {
++  UpdateTop();
++}
++
++void PhoneBarSlide::OnBackgroundColorChanged() {
++  UpdateTop();
++}
++
++int PhoneBarSlide::ToPixels(int dips) const {
++  const aura::Window* const window = browser_view_->GetNativeWindow();
++  const aura::WindowTreeHost* const host = window ? window->GetHost() : nullptr;
++  return host ? std::lround(dips * host->device_scale_factor()) : 0;
++}
++
+ void PhoneBarSlide::Show() {
+   if (web_contents()) {
+     web_contents()->UpdateBrowserControlsState(cc::BrowserControlsState::kBoth,
+                                                cc::BrowserControlsState::kShown,
+                                                /*animate=*/false, std::nullopt);
+   }
++  strip_ratio_ = 1.f;
++  MoveWebsite();
+   MoveBar(1.f);
+   Settle();
++  UpdateTop();
+ }
+ 
+ void PhoneBarSlide::MoveBar(float ratio) {
+@@ -145,6 +232,30 @@ void PhoneBarSlide::MoveBar(float ratio) {
+   bar->layer()->SetTransform(transform);
+ }
+ 
++void PhoneBarSlide::MoveWebsite() {
++  content::RenderWidgetHostView* const view =
++      web_contents() ? web_contents()->GetRenderWidgetHostView() : nullptr;
++  aura::Window* const window = view ? view->GetNativeView() : nullptr;
++  if (!window || !window->GetHost()) {
++    return;
++  }
++  const float scale = window->GetHost()->device_scale_factor();
++  const int height = GetStripHeight();
++  gfx::Transform transform;
++  transform.Translate(0, std::round(height * strip_ratio_) / scale);
++  // The view of another tab or of a new page.
++  if (strip_.parent() != window->layer()) {
++    window->layer()->Add(&strip_);
++  }
++  strip_.SetVisible(height > 0);
++  const gfx::SizeF size(window->bounds().width(), height / scale);
++  strip_.SetBounds(
++      gfx::ToEnclosingRect(gfx::RectF(gfx::PointF(0, -size.height()), size)));
++  if (transform != window->transform()) {
++    window->SetTransform(transform);
++  }
++}
++
+ void PhoneBarSlide::Settle() {
+   if (scrolling_ || (shown_ratio_ != 0.f && shown_ratio_ != 1.f)) {
+     return;
+@@ -154,6 +265,12 @@ void PhoneBarSlide::Settle() {
+     return;
+   }
+   shrunk_ = shrink;
++  LayOutWebsite();
++}
++
++void PhoneBarSlide::LayOutWebsite() {
++  strip_height_ = GetStripHeight();
++  min_strip_height_ = GetMinStripHeight();
+   content::RenderWidgetHostView* const view =
+       web_contents() ? web_contents()->GetRenderWidgetHostView() : nullptr;
+   if (view) {
+@@ -164,3 +281,65 @@ void PhoneBarSlide::Settle() {
+     view->SetSize(view->GetViewBounds().size());
+   }
+ }
++
++void PhoneBarSlide::OnPageTopChanged(content::WebContents* contents) {
++  if (contents != web_contents()) {
++    return;
++  }
++  if (GetStripHeight() != strip_height_ ||
++      GetMinStripHeight() != min_strip_height_) {
++    animates_strip_ = GetStripHeight() == strip_height_;
++    LayOutWebsite();
++    // A new page would get it too, and slide in.
++    animates_strip_ = false;
++  }
++  UpdateTop();
++}
++
++void PhoneBarSlide::UpdateTop() {
++  const SkColor header = GetHeaderColor();
++  strip_.SetColor(SkColor4f::FromColor(header));
++
++  // Some compositors never say that a window is active.
++  if (!browser_view_->GetWidget()->IsActive() &&
++      GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser() !=
++          browser_view_->browser()) {
++    return;
++  }
++  SkColor top = header;
++  const PhoneSheet* const sheet = PhoneSheet::From(browser_view_->browser());
++  if (browser_view_->IsFullscreen()) {
++    top = SK_ColorBLACK;
++  } else if (sheet && sheet->view() == "tabs") {
++    top = GetPhoneColors(sheet->shows_private()).page;
++  } else {
++    if (strip_ratio_ <= 0.5f && web_contents() &&
++        !PhonePage::GetTop(web_contents()).is_fixed) {
++      // The page itself moves by there.
++      top = web_contents()->GetBackgroundColor().value_or(GetPageColor());
++    }
++    if (sheet && !sheet->view().empty()) {
++      top = color_utils::GetResultingPaintColor(kDim, top);
++    }
++  }
++  PublishTopIsLight(!color_utils::IsDark(top));
++}
++
++SkColor PhoneBarSlide::GetPageColor() const {
++  return GetPhoneColors(browser_view_->GetIncognito()).page;
++}
++
++SkColor PhoneBarSlide::GetHeaderColor() const {
++  if (!web_contents()) {
++    return GetPageColor();
++  }
++  const std::optional<uint32_t> color = PhonePage::GetTop(web_contents()).color;
++  if (color) {
++    return SkColorSetA(*color, SK_AlphaOPAQUE);
++  }
++  const SkColor said =
++      web_contents()->GetThemeColor().value_or(SK_ColorTRANSPARENT);
++  return SkColorGetA(said) == SK_AlphaOPAQUE
++             ? said
++             : web_contents()->GetBackgroundColor().value_or(GetPageColor());
++}
+diff --git a/chrome/browser/ui/views/phone/phone_bar_slide.h b/chrome/browser/ui/views/phone/phone_bar_slide.h
+index bc16599..569d1c2 100644
+--- a/chrome/browser/ui/views/phone/phone_bar_slide.h
++++ b/chrome/browser/ui/views/phone/phone_bar_slide.h
+@@ -5,41 +5,67 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_SLIDE_H_
+ #define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_SLIDE_H_
+ 
++#include <memory>
++
++#include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "chrome/browser/ui/views/frame/top_controls_slide_controller.h"
+ #include "content/public/browser/web_contents_observer.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
++#include "ui/compositor/layer_solid_color.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/widget/widget_observer.h"
+ 
+ class BrowserView;
+-class BrowserWindow;
+ class BrowserWindowInterface;
+ 
+ // Moves the bar at the bottom out of the window as the website scrolls down,
+-// and back as it scrolls up.
++// and back as it scrolls up. At the top it does the same with the strip beside
++// the notch, which comes back only at the top of the page.
++//
++// The website always has the full height, lies behind the bar and reaches the
++// upper edge of the screen. Its renderer works out from the finger how much of
++// the bar and of the strip is shown, as it does on Android, and tells it with
++// each frame. Here only layers are moved: that of the bar, and that of the
++// website, which is lower by the strip. Nothing is laid out or painted while
++// the finger moves. When the bar comes to rest, the website is laid out once
++// for the new visible height.
+ //
+-// The website always has the full height and lies behind the bar. Its renderer
+-// works out from the finger how much of the bar is shown, as it does on
+-// Android, and tells it with each frame. Here only the layer of the bar is
+-// moved: nothing is laid out or painted while the finger moves. When the bar
+-// comes to rest, the website is laid out once for the new visible height.
++// The strip has the color of the website's header. It stays as long as the
++// header does, so that the notch never covers it.
+ //
+-// This is the "top controls" interface of ChromeOS, which carries the ratio
+-// for bars at the bottom as well. IsEnabled() stays false, as it stands for
+-// ChromeOS's way of moving the whole window contents.
++// This is the "top controls" interface of ChromeOS. IsEnabled() stays false, as
++// it stands for ChromeOS's way of moving the whole window contents.
+ class PhoneBarSlide : public TopControlsSlideController,
+                       public TabStripModelObserver,
++                      public views::WidgetObserver,
+                       public content::WebContentsObserver {
+  public:
++  DECLARE_USER_DATA(PhoneBarSlide);
++
+   explicit PhoneBarSlide(BrowserView* browser_view);
+   ~PhoneBarSlide() override;
+ 
+-  // The height to tell the renderers, in pixels; 0 if the bar does not move.
+-  static int GetBottomControlsHeight(BrowserWindowInterface* browser,
+-                                     BrowserWindow* window);
++  // Null without --phone-ui, with the bar at the top and for popup windows.
++  static PhoneBarSlide* From(BrowserWindowInterface* browser);
++
++  // What the renderer is told, in pixels. 0 if there is none or it is not to
++  // move.
++  int GetBarHeight() const;
++  int GetStripHeight() const;
++  int GetMinStripHeight() const;
++  bool AnimatesStrip() const { return animates_strip_; }
++
++  void SetBarShownRatio(content::WebContents* contents, float ratio);
+ 
+   // TopControlsSlideController:
+   bool IsEnabled() const override;
+   float GetShownRatio() const override;
++  // Of the strip.
+   void SetShownRatio(content::WebContents* contents, float ratio) override;
+   void OnBrowserFullscreenStateWillChange(bool new_fullscreen_state) override;
+   bool DoBrowserControlsShrinkRendererSize(
+@@ -54,23 +80,54 @@ class PhoneBarSlide : public TopControlsSlideController,
+       const TabStripModelChange& change,
+       const TabStripSelectionChange& selection) override;
+ 
++  // views::WidgetObserver:
++  void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
++  void OnWidgetThemeChanged(views::Widget* widget) override;
++
+   // content::WebContentsObserver:
+   void DidFinishNavigation(content::NavigationHandle* handle) override;
+   void PrimaryMainFrameRenderProcessGone(
+       base::TerminationStatus status) override;
++  void DidChangeThemeColor() override;
++  void OnBackgroundColorChanged() override;
+ 
+  private:
+-  // Brings the whole bar back at once.
++  int ToPixels(int dips) const;
++
++  // Brings the whole bar and the strip back at once.
+   void Show();
+   void MoveBar(float ratio);
++  // Puts the website below the part of the strip that is shown.
++  void MoveWebsite();
+   // Lays the website out for the bar as it is now, if the bar is at rest.
+   void Settle();
++  void LayOutWebsite();
++
++  void OnPageTopChanged(content::WebContents* contents);
++  // Colors the strip, and tells the home screen about the top of the window.
++  void UpdateTop();
++  SkColor GetPageColor() const;
++  SkColor GetHeaderColor() const;
+ 
+   const raw_ptr<BrowserView> browser_view_;
+   float shown_ratio_ = 1.f;
++  float strip_ratio_ = 1.f;
+   bool scrolling_ = false;
+   // Whether the website is laid out for the space above the bar.
+   bool shrunk_ = true;
++  // What the renderer was told last about the strip.
++  int strip_height_ = 0;
++  int min_strip_height_ = 0;
++  // Only for a header that comes or goes, not for a new page.
++  bool animates_strip_ = false;
++  // Above the website, in its layer.
++  ui::LayerSolidColor strip_;
++
++  base::CallbackListSubscription page_top_subscription_;
++  base::CallbackListSubscription active_subscription_;
++  base::ScopedObservation<views::Widget, views::WidgetObserver> widget_{this};
++  ui::ScopedUnownedUserData<PhoneBarSlide> user_data_;
++  base::WeakPtrFactory<PhoneBarSlide> weak_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_BAR_SLIDE_H_
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.cc b/chrome/browser/ui/views/phone/phone_sheet.cc
+index bb5a2a7..826d470 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.cc
++++ b/chrome/browser/ui/views/phone/phone_sheet.cc
+@@ -163,6 +163,9 @@ void PhoneSheet::Show(std::string_view view) {
+   widget_->Show();
+   web_view_->RequestFocus();
+   ShowInPage();
++  if (on_change_) {
++    on_change_.Run();
++  }
+ }
+ 
+ bool PhoneSheet::IsPage(const content::WebContents* contents) const {
+@@ -237,6 +240,9 @@ void PhoneSheet::Hide() {
+           browser_->GetTabStripModel()->GetActiveWebContents()) {
+     website->Focus();
+   }
++  if (on_change_) {
++    on_change_.Run();
++  }
+ }
+ 
+ void PhoneSheet::ShowInPage() {
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.h b/chrome/browser/ui/views/phone/phone_sheet.h
+index c33d375..8b35a01 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.h
++++ b/chrome/browser/ui/views/phone/phone_sheet.h
+@@ -10,6 +10,7 @@
+ #include <string_view>
+ #include <vector>
+ 
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "base/values.h"
+@@ -49,6 +50,13 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+   // `view` is "tabs", "menu" or "shield".
+   void Show(std::string_view view);
+ 
++  // What is shown, or empty.
++  const std::string& view() const { return view_; }
++  // `callback` runs after each Show() and Hide().
++  void SetChangeCallback(base::RepeatingClosure callback) {
++    on_change_ = std::move(callback);
++  }
++
+   // For the page.
+   bool IsPage(const content::WebContents* contents) const;
+   void OnMessage(std::string_view name, const base::Value& argument);
+@@ -94,6 +102,7 @@ class PhoneSheet : public TabStripModelObserver, public views::WidgetObserver {
+   raw_ptr<views::WebView> web_view_ = nullptr;
+   bool ready_ = false;
+   std::string view_;
++  base::RepeatingClosure on_change_;
+   // Only while the tab cards are shown.
+   std::unique_ptr<ThumbnailTracker> pictures_;
+   base::ScopedObservation<views::Widget, views::WidgetObserver> window_{this};
+diff --git a/chrome/common/phone/BUILD.gn b/chrome/common/phone/BUILD.gn
+new file mode 100644
+index 0000000..df83e3f
+--- /dev/null
++++ b/chrome/common/phone/BUILD.gn
+@@ -0,0 +1,13 @@
++# Copyright 2026 The Helium Jolla Authors
++# Use of this source code is governed by a GPL-3.0 license that can be
++# found in the LICENSE file.
++
++import("//mojo/public/tools/bindings/mojom.gni")
++
++mojom("mojom") {
++  sources = [ "phone_page.mojom" ]
++}
++
++source_set("switch") {
++  sources = [ "phone_switch.h" ]
++}
+diff --git a/chrome/common/phone/phone_page.mojom b/chrome/common/phone/phone_page.mojom
+new file mode 100644
+index 0000000..4e7d37c
+--- /dev/null
++++ b/chrome/common/phone/phone_page.mojom
+@@ -0,0 +1,20 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++module chrome.mojom;
++
++// What a website has where the notch is.
++struct PhonePageTop {
++  // Something that stays there while the website scrolls.
++  bool is_fixed = false;
++  // The website draws beside the notch itself (viewport-fit=cover).
++  bool covers_notch = false;
++  // The color of the header there. Null if there is only the page.
++  uint32? color;
++};
++
++// Implemented by the browser, for the document of a main frame.
++interface PhonePage {
++  TopChanged(PhonePageTop top);
++};
+diff --git a/chrome/common/phone/phone_switch.h b/chrome/common/phone/phone_switch.h
+new file mode 100644
+index 0000000..614b6fc
+--- /dev/null
++++ b/chrome/common/phone/phone_switch.h
+@@ -0,0 +1,15 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_COMMON_PHONE_PHONE_SWITCH_H_
++#define CHROME_COMMON_PHONE_PHONE_SWITCH_H_
++
++namespace phone_ui {
++
++// See chrome/browser/ui/phone/phone_ui.h. Renderers get it too.
++inline constexpr char kPhoneUiSwitch[] = "phone-ui";
++
++}  // namespace phone_ui
++
++#endif  // CHROME_COMMON_PHONE_PHONE_SWITCH_H_
+diff --git a/chrome/renderer/BUILD.gn b/chrome/renderer/BUILD.gn
+index df2012c..21ae630 100644
+--- a/chrome/renderer/BUILD.gn
++++ b/chrome/renderer/BUILD.gn
+@@ -138,6 +138,7 @@ static_library("renderer") {
+     "//chrome/common/request_header_integrity:buildflags",
+     "//chrome/common/search:mojo_bindings",
+     "//chrome/renderer/actor",
++    "//chrome/renderer/phone",
+     "//chrome/services/speech/buildflags",
+     "//components/actor/core:features",
+     "//components/actor/core:task_id",
+diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
+index cd7a66c..7f3593c 100644
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -63,6 +63,7 @@
+ #include "chrome/renderer/media/flash_embed_rewrite.h"
+ #include "chrome/renderer/media/webrtc_logging_agent_impl.h"
+ #include "chrome/renderer/net/net_error_helper.h"
++#include "chrome/renderer/phone/phone_page_observer.h"
+ #include "chrome/renderer/plugins/non_loadable_plugin_placeholder.h"
+ #include "chrome/renderer/plugins/pdf_plugin_placeholder.h"
+ #include "chrome/renderer/process_state.h"
+@@ -655,6 +656,7 @@ void ChromeContentRendererClient::RenderFrameCreated(
+       new ChromeRenderFrameObserver(render_frame, web_cache_impl_.get());
+   service_manager::BinderRegistry* registry = render_frame_observer->registry();
+ 
++  PhonePageObserver::MaybeCreate(render_frame);
+   new prerender::NoStatePrefetchRenderFrameObserver(render_frame);
+ 
+   auto content_settings_delegate =
+diff --git a/chrome/renderer/phone/BUILD.gn b/chrome/renderer/phone/BUILD.gn
+new file mode 100644
+index 0000000..386bd01
+--- /dev/null
++++ b/chrome/renderer/phone/BUILD.gn
+@@ -0,0 +1,23 @@
++# Copyright 2026 The Helium Jolla Authors
++# Use of this source code is governed by a GPL-3.0 license that can be
++# found in the LICENSE file.
++
++source_set("phone") {
++  sources = [
++    "phone_page_observer.cc",
++    "phone_page_observer.h",
++  ]
++  public_deps = [
++    "//base",
++    "//chrome/common/phone:mojom",
++    "//content/public/renderer",
++    "//mojo/public/cpp/bindings",
++  ]
++  deps = [
++    "//chrome/common/phone:switch",
++    "//content/public/common",
++    "//skia",
++    "//third_party/blink/public:blink_headers",
++    "//ui/gfx/geometry",
++  ]
++}
+diff --git a/chrome/renderer/phone/phone_page_observer.cc b/chrome/renderer/phone/phone_page_observer.cc
+new file mode 100644
+index 0000000..81a6e75
+--- /dev/null
++++ b/chrome/renderer/phone/phone_page_observer.cc
+@@ -0,0 +1,164 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/renderer/phone/phone_page_observer.h"
++
++#include <string>
++#include <utility>
++
++#include "base/command_line.h"
++#include "chrome/common/phone/phone_switch.h"
++#include "content/public/common/color_parser.h"
++#include "content/public/renderer/render_frame.h"
++#include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
++#include "third_party/blink/public/platform/web_runtime_features.h"
++#include "third_party/blink/public/platform/web_string.h"
++#include "third_party/blink/public/web/web_document.h"
++#include "third_party/blink/public/web/web_element.h"
++#include "third_party/blink/public/web/web_frame_widget.h"
++#include "third_party/blink/public/web/web_hit_test_result.h"
++#include "third_party/blink/public/web/web_local_frame.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/gfx/geometry/point_f.h"
++
++namespace {
++
++// A look takes a hit test and the styles of the elements above what is hit.
++constexpr base::TimeDelta kSoon = base::Milliseconds(80);
++constexpr base::TimeDelta kLater = base::Milliseconds(350);
++
++std::string GetStyle(blink::WebElement& element, const char* property) {
++  return element.GetComputedValue(blink::WebString::FromUtf8(property)).Utf8();
++}
++
++}  // namespace
++
++// static
++void PhonePageObserver::MaybeCreate(content::RenderFrame* render_frame) {
++  if (render_frame->IsMainFrame() &&
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          phone_ui::kPhoneUiSwitch) == "full") {
++    // For env(safe-area-inset-top), see PhonePage::TopChanged().
++    blink::WebRuntimeFeatures::EnableDisplayCutoutAPI(true);
++    new PhonePageObserver(render_frame);
++  }
++}
++
++PhonePageObserver::PhonePageObserver(content::RenderFrame* render_frame)
++    : content::RenderFrameObserver(render_frame) {}
++
++PhonePageObserver::~PhonePageObserver() = default;
++
++void PhonePageObserver::DidCreateNewDocument() {
++  // The browser's side belongs to the document.
++  browser_.reset();
++  top_.reset();
++}
++
++void PhonePageObserver::DidDispatchDOMContentLoadedEvent() {
++  Check();
++  CheckSoon();
++}
++
++void PhonePageObserver::DidFinishLoad() {
++  CheckSoon();
++}
++
++void PhonePageObserver::DidChangeScrollOffset(
++    blink::mojom::ScrollType scroll_type) {
++  CheckSoon();
++}
++
++void PhonePageObserver::DidObserveUserInteraction(
++    base::TimeTicks max_event_start,
++    base::TimeTicks max_event_queued_main_thread,
++    base::TimeTicks max_event_processing_start,
++    base::TimeTicks max_event_commit_finish,
++    base::TimeTicks max_event_end,
++    uint64_t interaction_offset,
++    uint64_t performance_timeline_navigation_id) {
++  // It may have opened a menu.
++  CheckSoon();
++}
++
++void PhonePageObserver::OnDestruct() {
++  delete this;
++}
++
++void PhonePageObserver::CheckSoon() {
++  if (!soon_.IsRunning()) {
++    soon_.Start(FROM_HERE, kSoon, this, &PhonePageObserver::Check);
++  }
++  later_.Start(FROM_HERE, kLater, this, &PhonePageObserver::Check);
++}
++
++void PhonePageObserver::Check() {
++  chrome::mojom::PhonePageTopPtr top = GetTop();
++  if (!top || top == top_) {
++    return;
++  }
++  if (!browser_) {
++    render_frame()->GetRemoteAssociatedInterfaces()->GetInterface(&browser_);
++  }
++  top_ = top.Clone();
++  browser_->TopChanged(std::move(top));
++}
++
++chrome::mojom::PhonePageTopPtr PhonePageObserver::GetTop() {
++  blink::WebLocalFrame* const frame = render_frame()->GetWebFrame();
++  blink::WebFrameWidget* const widget = frame ? frame->FrameWidget() : nullptr;
++  if (!widget || widget->Size().IsEmpty()) {
++    return nullptr;
++  }
++  // What is in full screen says nothing about the page that comes back.
++  if (!frame->GetDocument().QuerySelector(":fullscreen").IsNull()) {
++    return nullptr;
++  }
++  auto top = chrome::mojom::PhonePageTop::New();
++
++  const blink::WebElement viewport =
++      frame->GetDocument().QuerySelector("meta[name=viewport i]");
++  top->covers_notch =
++      !viewport.IsNull() && viewport.GetAttribute("content").Utf8().find(
++                                "viewport-fit=cover") != std::string::npos;
++
++  // The notch is in the middle.
++  bool has_color = false;
++  for (blink::WebNode node =
++           widget
++               ->HitTestResultAt(gfx::PointF(widget->Size().width() / 2.f, 1.f))
++               .GetElement();
++       !node.IsNull(); node = node.ParentOrShadowHostNode()) {
++    if (!node.IsElementNode()) {
++      continue;
++    }
++    auto element = node.To<blink::WebElement>();
++    if (element.HasHTMLTagName("body") || element.HasHTMLTagName("html")) {
++      break;
++    }
++    const std::string position = GetStyle(element, "position");
++    if (position == "fixed" || position == "sticky") {
++      top->is_fixed = true;
++    }
++    if (has_color) {
++      continue;
++    }
++    SkColor color = SK_ColorTRANSPARENT;
++    if (GetStyle(element, "background-image") != "none") {
++      // Not a color. What the website or its page say is the better guess.
++      has_color = true;
++    } else if (content::ParseCssColorString(
++                   GetStyle(element, "background-color"), &color) &&
++               SkColorGetA(color) >= 0x80) {
++      has_color = true;
++      top->color = SkColorSetA(color, SK_AlphaOPAQUE);
++    }
++  }
++  // At the top of the page the space is there anyway. Taking it away from a
++  // header that has just gone would put the page under the notch.
++  if (top_ && top_->is_fixed && frame->GetScrollOffset().y() <= 0) {
++    top->is_fixed = true;
++  }
++  return top;
++}
+diff --git a/chrome/renderer/phone/phone_page_observer.h b/chrome/renderer/phone/phone_page_observer.h
+new file mode 100644
+index 0000000..2ad7eaf
+--- /dev/null
++++ b/chrome/renderer/phone/phone_page_observer.h
+@@ -0,0 +1,50 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_RENDERER_PHONE_PHONE_PAGE_OBSERVER_H_
++#define CHROME_RENDERER_PHONE_PHONE_PAGE_OBSERVER_H_
++
++#include "base/timer/timer.h"
++#include "chrome/common/phone/phone_page.mojom.h"
++#include "content/public/renderer/render_frame_observer.h"
++#include "mojo/public/cpp/bindings/associated_remote.h"
++
++// Tells the browser what the website has at its top, where the notch of the
++// phone is: a header that stays there, and its color.
++class PhonePageObserver : public content::RenderFrameObserver {
++ public:
++  // Only for main frames, and if the window covers the whole screen.
++  static void MaybeCreate(content::RenderFrame* render_frame);
++
++  explicit PhonePageObserver(content::RenderFrame* render_frame);
++  ~PhonePageObserver() override;
++
++  // content::RenderFrameObserver:
++  void DidCreateNewDocument() override;
++  void DidDispatchDOMContentLoadedEvent() override;
++  void DidFinishLoad() override;
++  void DidChangeScrollOffset(blink::mojom::ScrollType scroll_type) override;
++  void DidObserveUserInteraction(base::TimeTicks max_event_start,
++                                 base::TimeTicks max_event_queued_main_thread,
++      base::TimeTicks max_event_processing_start,
++                                 base::TimeTicks max_event_commit_finish,
++                                 base::TimeTicks max_event_end,
++                                 uint64_t interaction_offset,
++      uint64_t performance_timeline_navigation_id) override;
++  void OnDestruct() override;
++
++ private:
++  // Looks soon, and again when a header has had the time to slide in.
++  void CheckSoon();
++  void Check();
++  chrome::mojom::PhonePageTopPtr GetTop();
++
++  // Null until the browser knows about this document.
++  chrome::mojom::PhonePageTopPtr top_;
++  mojo::AssociatedRemote<chrome::mojom::PhonePage> browser_;
++  base::OneShotTimer soon_;
++  base::OneShotTimer later_;
++};
++
++#endif  // CHROME_RENDERER_PHONE_PHONE_PAGE_OBSERVER_H_
+diff --git a/content/browser/renderer_host/render_widget_host_delegate.h b/content/browser/renderer_host/render_widget_host_delegate.h
+index 9d7adba..ab5dbc5 100644
+--- a/content/browser/renderer_host/render_widget_host_delegate.h
++++ b/content/browser/renderer_host/render_widget_host_delegate.h
+@@ -82,6 +82,9 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
+   virtual void SetTopControlsShownRatio(
+       RenderWidgetHostImpl* render_widget_host,
+       float ratio) {}
++  virtual void SetBottomControlsShownRatio(
++      RenderWidgetHostImpl* render_widget_host,
++      float ratio) {}
+   virtual void SetTopControlsGestureScrollInProgress(bool in_progress) {}
+ 
+   // The RenderWidgetHost has just been created.
+diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
+index 0665a41..54bc317 100644
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -1173,16 +1173,19 @@ blink::VisualProperties RenderWidgetHostImpl::GetVisualProperties() {
+   // non-frame widget.
+   const bool is_topmost_widget = !view_->IsRenderWidgetHostViewChildFrame();
+ 
+-  // With a bar below a website that is laid out above it, Android makes the view
+-  // lower. Here the view keeps its size, so the bar is taken off what is sent.
+-  int bar_height = 0;
++  // Android makes the view lower by the controls that the website is laid out
++  // between. Here the view keeps its size, so they are taken off what is sent.
++  int controls_height = 0;
+ #if BUILDFLAG(IS_LINUX)
+-  if (is_topmost_widget && owner_delegate_ &&
+-      visual_properties.browser_controls_params
+-          .browser_controls_shrink_blink_size) {
+-    bar_height =
+-        visual_properties.browser_controls_params.bottom_controls_height;
+-    visual_properties.new_size_device_px.Enlarge(0, -bar_height);
++  if (is_topmost_widget && owner_delegate_) {
++    const cc::BrowserControlsParams& controls =
++        visual_properties.browser_controls_params;
++    controls_height =
++        controls.browser_controls_shrink_blink_size
++            ? controls.top_controls_height + controls.bottom_controls_height
++            : controls.top_controls_min_height +
++                  controls.bottom_controls_min_height;
++    visual_properties.new_size_device_px.Enlarge(0, -controls_height);
+   }
+ #endif
+ 
+@@ -1270,8 +1273,8 @@ blink::VisualProperties RenderWidgetHostImpl::GetVisualProperties() {
+   } else {
+     viewport_device_px = view_->GetVisibleViewportSizeDevicePx();
+     viewport_dips = view_->GetVisibleViewportSize();
+-    if (bar_height != 0) {
+-      viewport_device_px.Enlarge(0, -bar_height);
++    if (controls_height != 0) {
++      viewport_device_px.Enlarge(0, -controls_height);
+       viewport_dips = gfx::ScaleToCeiledSize(viewport_device_px, dip_scale);
+     }
+   }
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+index 3b1710d..53b9f18 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -3312,6 +3312,10 @@ void RenderWidgetHostViewAura::OnDidUpdateVisualPropertiesComplete(
+   if (host()->delegate()) {
+     host()->delegate()->SetTopControlsShownRatio(
+         host(), metadata.browser_controls_metadata.top_controls_shown_ratio);
++#if BUILDFLAG(IS_LINUX)
++    host()->delegate()->SetBottomControlsShownRatio(
++        host(), metadata.browser_controls_metadata.bottom_controls_shown_ratio);
++#endif
+   }
+ 
+   if (host()->IsHidden()) {
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index 9bfb62e..d0631d1 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -4790,6 +4790,15 @@ void WebContentsImpl::SetTopControlsShownRatio(
+   delegate_->SetTopControlsShownRatio(this, ratio);
+ }
+ 
++void WebContentsImpl::SetBottomControlsShownRatio(
++    RenderWidgetHostImpl* render_widget_host,
++    float ratio) {
++  RenderFrameHostImpl* rfh = GetPrimaryMainFrame();
++  if (delegate_ && rfh && render_widget_host == rfh->GetRenderWidgetHost()) {
++    delegate_->SetBottomControlsShownRatio(this, ratio);
++  }
++}
++
+ void WebContentsImpl::SetTopControlsGestureScrollInProgress(bool in_progress) {
+   OPTIONAL_TRACE_EVENT1(
+       "content", "WebContentsImpl::SetTopControlsGestureScrollInProgress",
+diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
+index 503d429..41f5ed9 100644
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -1167,6 +1167,8 @@ class CONTENT_EXPORT WebContentsImpl
+ 
+   void SetTopControlsShownRatio(RenderWidgetHostImpl* render_widget_host,
+                                 float ratio) override;
++  void SetBottomControlsShownRatio(RenderWidgetHostImpl* render_widget_host,
++                                   float ratio) override;
+   void SetTopControlsGestureScrollInProgress(bool in_progress) override;
+   void RenderWidgetCreated(RenderWidgetHostImpl* render_widget_host) override;
+   void RenderWidgetDeleted(RenderWidgetHostImpl* render_widget_host) override;
+diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
+index cca6a28..2b2290b 100644
+--- a/content/browser/web_contents/web_contents_view_aura.cc
++++ b/content/browser/web_contents/web_contents_view_aura.cc
+@@ -2103,6 +2103,21 @@ int WebContentsViewAura::GetTopControlsHeight() const {
+   return delegate->GetTopControlsHeight();
+ }
+ 
++int WebContentsViewAura::GetTopControlsMinHeight() const {
++  WebContentsDelegate* delegate = web_contents_->GetDelegate();
++  return delegate ? delegate->GetTopControlsMinHeight() : 0;
++}
++
++bool WebContentsViewAura::ShouldAnimateBrowserControlsHeightChanges() const {
++  WebContentsDelegate* delegate = web_contents_->GetDelegate();
++  return delegate && delegate->ShouldAnimateBrowserControlsHeightChanges();
++}
++
++bool WebContentsViewAura::OnlyExpandTopControlsAtPageTop() const {
++  WebContentsDelegate* delegate = web_contents_->GetDelegate();
++  return delegate && delegate->OnlyExpandTopControlsAtPageTop();
++}
++
+ int WebContentsViewAura::GetBottomControlsHeight() const {
+   WebContentsDelegate* delegate = web_contents_->GetDelegate();
+   if (!delegate)
+diff --git a/content/browser/web_contents/web_contents_view_aura.h b/content/browser/web_contents/web_contents_view_aura.h
+index ec7141c..e6ec90e 100644
+--- a/content/browser/web_contents/web_contents_view_aura.h
++++ b/content/browser/web_contents/web_contents_view_aura.h
+@@ -314,6 +314,9 @@ class CONTENT_EXPORT WebContentsViewAura
+   void LostFocus(RenderWidgetHostImpl* render_widget_host) override;
+   void TakeFocus(bool reverse) override;
+   int GetTopControlsHeight() const override;
++  int GetTopControlsMinHeight() const override;
++  bool ShouldAnimateBrowserControlsHeightChanges() const override;
++  bool OnlyExpandTopControlsAtPageTop() const override;
+   int GetBottomControlsHeight() const override;
+   bool DoBrowserControlsShrinkRendererSize() const override;
+ #if BUILDFLAG(USE_EXTERNAL_POPUP_MENU)
+diff --git a/content/public/browser/web_contents_delegate.h b/content/public/browser/web_contents_delegate.h
+index 7e0c703..93cec60 100644
+--- a/content/public/browser/web_contents_delegate.h
++++ b/content/public/browser/web_contents_delegate.h
+@@ -745,6 +745,8 @@ class CONTENT_EXPORT WebContentsDelegate {
+ 
+   virtual void SetTopControlsShownRatio(WebContents* web_contents,
+                                         float ratio) {}
++  virtual void SetBottomControlsShownRatio(WebContents* web_contents,
++                                           float ratio) {}
+ 
+   // Requests to get browser controls info such as the height/min height of the
+   // top/bottom controls, and whether to animate these changes to height or
+diff --git a/third_party/blink/renderer/modules/media_controls/media_controls_impl.cc b/third_party/blink/renderer/modules/media_controls/media_controls_impl.cc
+index e971b4b..1d97503 100644
+--- a/third_party/blink/renderer/modules/media_controls/media_controls_impl.cc
++++ b/third_party/blink/renderer/modules/media_controls/media_controls_impl.cc
+@@ -29,6 +29,7 @@
+ #include <array>
+ 
+ #include "base/auto_reset.h"
++#include "build/build_config.h"
+ #include "media/base/media_switches.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/platform/task_type.h"
+@@ -622,12 +623,15 @@ void MediaControlsImpl::InitializeControls() {
+         ShouldShowPictureInPictureButton(MediaElement()));
+   }
+ 
++#if BUILDFLAG(IS_ANDROID)
++  // Elsewhere a video in full screen has the space beside the notch anyway.
+   if (RuntimeEnabledFeatures::DisplayCutoutAPIEnabled() &&
+       IsA<HTMLVideoElement>(MediaElement())) {
+     display_cutout_fullscreen_button_ =
+         MakeGarbageCollected<MediaControlDisplayCutoutFullscreenButtonElement>(
+             *this);
+   }
++#endif
+ 
+   fullscreen_button_ =
+       MakeGarbageCollected<MediaControlFullscreenButtonElement>(*this);

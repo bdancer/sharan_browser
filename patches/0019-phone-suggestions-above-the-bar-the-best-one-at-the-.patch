@@ -1,0 +1,415 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 17:57:13 +0200
+Subject: [PATCH] phone: suggestions above the bar, the best one at the bottom
+
+
+diff --git a/chrome/browser/ui/phone/phone_ui.cc b/chrome/browser/ui/phone/phone_ui.cc
+index 7e397b0..a2af927 100644
+--- a/chrome/browser/ui/phone/phone_ui.cc
++++ b/chrome/browser/ui/phone/phone_ui.cc
+@@ -34,6 +34,10 @@ bool IsBarAtTop() {
+   return top;
+ }
+ 
++bool IsBarAtBottom() {
++  return IsEnabled() && !IsBarAtTop();
++}
++
+ int NotchBottom() {
+   return CoversScreen() ? kNotchHeight : 0;
+ }
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+index 2443178..872b680 100644
+--- a/chrome/browser/ui/phone/phone_ui.h
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -18,6 +18,7 @@ inline constexpr char kPhoneUiSwitch[] = "phone-ui";
+ inline constexpr char kBarAtTopSwitch[] = "phone-bar-top";
+ 
+ inline constexpr int kPillHeight = 48;
++inline constexpr int kSuggestionHeight = 60;
+ inline constexpr int kButtonWidth = 44;
+ inline constexpr int kButtonGap = 4;
+ inline constexpr int kBarPadding = 8;
+@@ -27,6 +28,8 @@ inline constexpr int kNotchGap = 16;
+ 
+ bool IsEnabled();
+ bool IsBarAtTop();
++// False without --phone-ui.
++bool IsBarAtBottom();
+ 
+ // The lower edge of the notch in the window: 0 if the window starts below it.
+ int NotchBottom();
+diff --git a/chrome/browser/ui/views/omnibox/BUILD.gn b/chrome/browser/ui/views/omnibox/BUILD.gn
+index 054c00d..3f5b293 100644
+--- a/chrome/browser/ui/views/omnibox/BUILD.gn
++++ b/chrome/browser/ui/views/omnibox/BUILD.gn
+@@ -157,6 +157,7 @@ source_set("impl") {
+     "//chrome/browser/ui/lens",
+     "//chrome/browser/ui/omnibox",
+     "//chrome/browser/ui/page_action:icon_type",
++    "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/send_tab_to_self",
+     "//chrome/browser/ui/views:layout_provider",
+     "//chrome/browser/ui/views:theme_copying_widget",
+@@ -166,6 +167,7 @@ source_set("impl") {
+     "//chrome/browser/ui/views/interaction",
+     "//chrome/browser/ui/views/location_bar",
+     "//chrome/browser/ui/views/page_action",
++    "//chrome/browser/ui/views/phone:phone_suggestions_layout",
+     "//chrome/browser/ui/views/send_tab_to_self",
+     "//chrome/browser/ui/views/tab_contents",
+     "//chrome/browser/ui/views/tabs/organizer",
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_match_cell_view.cc b/chrome/browser/ui/views/omnibox/omnibox_match_cell_view.cc
+index 82e9a73..8bd4349 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_match_cell_view.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_match_cell_view.cc
+@@ -10,6 +10,7 @@
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/omnibox/omnibox_theme.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_view_views.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_text_view.h"
+@@ -134,6 +135,10 @@ gfx::Rect FullCenteredSquare(const gfx::Size& size) {
+ 
+ // static
+ int OmniboxMatchCellView::GetRowHeight() {
++  if (phone_ui::IsEnabled()) {
++    // With the gap above it, see OmniboxRowView::GetInsets().
++    return phone_ui::kSuggestionHeight - 2;
++  }
+   // Spacious density uses the upstream row height.
+   return IsSpaciousUiDensity() ? 40 : 28;
+ }
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc b/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
+index 907bc2b..c30205e 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
+@@ -11,6 +11,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_controller.h"
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/omnibox/browser/autocomplete_controller.h"
+ #include "components/omnibox/browser/autocomplete_provider_client.h"
+@@ -78,6 +79,12 @@ void ComputePlaceholderText(
+     out_placeholder_text = client->GetTitle();
+   } else if (const auto* default_provider =
+                  client->GetTemplateURLService()->GetDefaultSearchProvider()) {
++    if (phone_ui::IsEnabled()) {
++      // "or type a URL" does not fit.
++      out_placeholder_text =
++          base::StrCat({u"Search ", default_provider->short_name()});
++      return;
++    }
+     // Otherwise, if a DSE is set, use the DSE placeholder text.
+     out_placeholder_text = l10n_util::GetStringFUTF16(
+         ShouldUseAskPlaceholderText(client->IsAimPopupEnabled(),
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_view_views.cc b/chrome/browser/ui/views/omnibox/omnibox_popup_view_views.cc
+index 1ff253b..5d177bc 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_view_views.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_view_views.h"
+ 
++#include <algorithm>
+ #include <memory>
+ #include <numeric>
+ #include <optional>
+@@ -23,6 +24,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
+ #include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_header_view.h"
+@@ -31,6 +33,7 @@
+ #include "chrome/browser/ui/views/omnibox/omnibox_row_view.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+ #include "chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h"
++#include "chrome/browser/ui/views/phone/phone_suggestions_layout.h"
+ #include "chrome/browser/ui/views/theme_copying_widget.h"
+ #include "components/omnibox/common/omnibox_feature_configs.h"
+ #include "components/omnibox/common/omnibox_metrics_utils.h"
+@@ -258,8 +261,12 @@ OmniboxPopupViewViews::OmniboxPopupViewViews(OmniboxViewViews* omnibox_view,
+   // The contents is owned by the LocationBarView.
+   set_owned_by_client(OwnedByClientPassKey());
+ 
+-  SetLayoutManager(std::make_unique<views::BoxLayout>(
+-      views::BoxLayout::Orientation::kVertical));
++  if (phone_ui::IsBarAtBottom()) {
++    SetLayoutManager(std::make_unique<PhoneSuggestionsLayout>());
++  } else {
++    SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical));
++  }
+ 
+   GetViewAccessibility().SetRole(ax::mojom::Role::kListBox);
+   UpdateAccessibleStates();
+@@ -736,6 +743,17 @@ gfx::Rect OmniboxPopupViewViews::GetTargetBounds() const {
+   gfx::Rect content_rect = location_bar_view_->GetBoundsInScreen();
+   content_rect.Inset(
+       -RoundedOmniboxResultsFrame::GetLocationBarAlignmentInsets());
++  if (phone_ui::IsBarAtBottom()) {
++    // Upwards from the lower edge of the location bar.
++    const int bottom =
++        location_bar_view_->GetBoundsInScreen().bottom() +
++        RoundedOmniboxResultsFrame::GetLocationBarAlignmentInsets().top();
++    const int top =
++        location_bar_view_->GetWidget()->GetWindowBoundsInScreen().y() +
++        phone_ui::SafeTop();
++    popup_height = std::min(popup_height, bottom - top);
++    content_rect.set_y(bottom - popup_height);
++  }
+   content_rect.set_height(popup_height);
+ 
+   if (omnibox::IsWebUIOmniboxPopupEnabled() &&
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc b/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
+index 0bec872..90787c3 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_controller.h"
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/omnibox/omnibox_theme.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_util.h"
+@@ -128,6 +129,10 @@ class OmniboxSuggestionButtonRowLayout : public views::LayoutManager {
+   }
+ 
+   gfx::Size GetPreferredSize(const views::View* host) const override {
++    if (phone_ui::IsEnabled()) {
++      // Only the icons: the width is for what is suggested.
++      return GetMinimumSize(host);
++    }
+     return CalculateSize(
+         host, [](const views::View* v) { return v->GetPreferredSize({}); });
+   }
+@@ -192,7 +197,8 @@ class OmniboxSuggestionButtonRowLayout : public views::LayoutManager {
+ 
+     // Spacious density centers the buttons vertically, since the row is
+     // taller than the buttons.
+-    const bool center_vertically = IsSpaciousUiDensity();
++    const bool center_vertically =
++        IsSpaciousUiDensity() || phone_ui::IsEnabled();
+     const int y = row_insets_.top() + button_insets_.top();
+     int current_x = row_insets_.left();
+     bool allow_expansion = true;
+@@ -305,7 +311,8 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+     views::InstallPillHighlightPathGenerator(this);
+ 
+     SetImageLabelSpacing(6);
+-    SetCustomPadding(gfx::Insets::VH(3, 8));
++    SetCustomPadding(phone_ui::IsEnabled() ? gfx::Insets(14)
++                                           : gfx::Insets::VH(3, 8));
+     SetCornerRadius(8);
+ 
+     auto* const ink_drop = views::InkDrop::Get(this);
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+index d4a72b1..35935a3 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+@@ -55,6 +55,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_popup_view.h"
+ #include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
+ #include "chrome/browser/ui/page_action/page_action_icon_type.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/view_ids.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+@@ -1978,6 +1979,11 @@ void OmniboxViewViews::OnBlur() {
+   // Save the user's existing selection to restore it later.
+   saved_selection_for_focus_change_ = GetSelectedRange();
+ 
++  // As in browsers for phones: what was typed and not sent does not stay.
++  if (phone_ui::IsEnabled() && focus_moved_to_another_view) {
++    RevertAll();
++  }
++
+   // If the view is showing text that's not user-text, revert the text to the
+   // permanent display text. This usually occurs if Steady State Elisions is on
+   // and the user has unelided, but not edited the URL.
+diff --git a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
+index c42ee93..d923fc9 100644
+--- a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
++++ b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
+@@ -14,6 +14,7 @@
+ #include "chrome/browser/themes/theme_service.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+@@ -389,8 +390,14 @@ void RoundedOmniboxResultsFrame::Layout(PassKey) {
+ 
+   if (top_background_->GetVisible()) {
+     gfx::Rect top_bounds(contents_host_->GetContentsBounds());
++    gfx::Insets insets = GetLocationBarAlignmentInsets();
++    if (phone_ui::IsBarAtBottom()) {
++      // The location bar is below the results.
++      top_bounds.set_y(top_bounds.bottom() - GetNonResultSectionHeight(true));
++      insets.set_top_bottom(insets.bottom(), insets.top());
++    }
+     top_bounds.set_height(GetNonResultSectionHeight(true));
+-    top_bounds.Inset(GetLocationBarAlignmentInsets());
++    top_bounds.Inset(insets);
+     top_background_->SetBoundsRect(top_bounds);
+   }
+ 
+@@ -503,8 +510,9 @@ void RoundedOmniboxResultsFrame::OnMouseEvent(ui::MouseEvent* event) {
+ 
+ // Insets used to position |contents_| within |contents_host_|.
+ gfx::Insets RoundedOmniboxResultsFrame::GetContentInsets() const {
+-  return gfx::Insets::TLBR(
+-      GetNonResultSectionHeight(top_background_->GetVisible()), 0, 0, 0);
++  const int height = GetNonResultSectionHeight(top_background_->GetVisible());
++  return phone_ui::IsBarAtBottom() ? gfx::Insets::TLBR(0, 0, height, 0)
++                                   : gfx::Insets::TLBR(height, 0, 0, 0);
+ }
+ 
+ BEGIN_METADATA(RoundedOmniboxResultsFrame)
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index 558c25f..85073bd 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -103,6 +103,14 @@ source_set("phone_shield_button") {
+   ]
+ }
+ 
++source_set("phone_suggestions_layout") {
++  sources = [
++    "phone_suggestions_layout.cc",
++    "phone_suggestions_layout.h",
++  ]
++  public_deps = [ "//ui/views" ]
++}
++
+ source_set("phone_bar_slide") {
+   sources = [
+     "phone_bar_slide.cc",
+diff --git a/chrome/browser/ui/views/phone/phone_bar.cc b/chrome/browser/ui/views/phone/phone_bar.cc
+index f7515ea..a0b4d1d 100644
+--- a/chrome/browser/ui/views/phone/phone_bar.cc
++++ b/chrome/browser/ui/views/phone/phone_bar.cc
+@@ -22,6 +22,7 @@
+ #include "ui/gfx/font_list.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/focus/focus_manager.h"
+ #include "ui/views/view_utils.h"
+ 
+ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+@@ -34,6 +35,8 @@ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+ 
+   const int y =
+       phone_ui::IsBarAtTop() ? phone_ui::SafeTop() : phone_ui::kBarPadding;
++  const views::FocusManager* const focus = toolbar->GetFocusManager();
++  const bool editing = focus && address->Contains(focus->GetFocusedView());
+   // From the right edge to the left, then the address gets the rest.
+   int right = layout.host_size.width() - phone_ui::kBarSidePadding;
+   for (views::View* child : toolbar->children()) {
+@@ -41,8 +44,9 @@ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+   }
+   for (views::ChildLayout& child : std::views::reverse(layout.child_layouts)) {
+     const int id = child.child_view->GetID();
+-    if (id == VIEW_ID_APP_MENU || id == VIEW_ID_DYNAMIC_NEW_TAB_BUTTON ||
+-        views::IsViewClass<PhoneTabsButton>(child.child_view.get())) {
++    if (!editing &&
++        (id == VIEW_ID_APP_MENU || id == VIEW_ID_DYNAMIC_NEW_TAB_BUTTON ||
++         views::IsViewClass<PhoneTabsButton>(child.child_view.get()))) {
+       right -= phone_ui::kButtonWidth;
+       child.visible = true;
+       child.bounds =
+@@ -53,9 +57,10 @@ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+     if (child.child_view == address) {
+       const int left = phone_ui::kBarSidePadding;
+       child.visible = true;
+-      child.bounds =
+-          gfx::Rect(left, y, std::max(right - phone_ui::kButtonGap - left, 0),
+-                    phone_ui::kPillHeight);
++      child.bounds = gfx::Rect(
++          left, y,
++          std::max(right - (editing ? 0 : phone_ui::kButtonGap) - left, 0),
++          phone_ui::kPillHeight);
+     }
+   }
+   return layout;
+diff --git a/chrome/browser/ui/views/phone/phone_bar.h b/chrome/browser/ui/views/phone/phone_bar.h
+index 4b951e6..bd23a1a 100644
+--- a/chrome/browser/ui/views/phone/phone_bar.h
++++ b/chrome/browser/ui/views/phone/phone_bar.h
+@@ -15,7 +15,8 @@
+ class BrowserWindowInterface;
+ 
+ // The contents of the toolbar on a phone: the address, New Tab, the number of
+-// tabs, and the menu. All other children of the toolbar are hidden.
++// tabs, and the menu. All other children of the toolbar are hidden. While the
++// address is edited, it has the whole width.
+ views::ProposedLayout CalculatePhoneBarLayout(const views::View* toolbar,
+                                               const views::View* address,
+                                               const views::SizeBounds& bounds);
+diff --git a/chrome/browser/ui/views/phone/phone_suggestions_layout.cc b/chrome/browser/ui/views/phone/phone_suggestions_layout.cc
+new file mode 100644
+index 0000000..f1edfb3
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_suggestions_layout.cc
+@@ -0,0 +1,21 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_suggestions_layout.h"
++
++PhoneSuggestionsLayout::PhoneSuggestionsLayout()
++    : BoxLayout(Orientation::kVertical) {}
++
++PhoneSuggestionsLayout::~PhoneSuggestionsLayout() = default;
++
++views::ProposedLayout PhoneSuggestionsLayout::CalculateProposedLayout(
++    const views::SizeBounds& bounds) const {
++  views::ProposedLayout layout = BoxLayout::CalculateProposedLayout(bounds);
++  const int height = bounds.height().is_bounded() ? bounds.height().value()
++                                                  : layout.host_size.height();
++  for (views::ChildLayout& child : layout.child_layouts) {
++    child.bounds.set_y(height - child.bounds.bottom());
++  }
++  return layout;
++}
+diff --git a/chrome/browser/ui/views/phone/phone_suggestions_layout.h b/chrome/browser/ui/views/phone/phone_suggestions_layout.h
+new file mode 100644
+index 0000000..f6c5efe
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_suggestions_layout.h
+@@ -0,0 +1,24 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SUGGESTIONS_LAYOUT_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SUGGESTIONS_LAYOUT_H_
++
++#include "ui/views/layout/box_layout.h"
++
++// The suggestions above a bar at the bottom: from the bottom to the top, so
++// that the best one is nearest to the thumb. What does not fit is cut off at
++// the top. The order of the views stays that of the suggestions.
++class PhoneSuggestionsLayout : public views::BoxLayout {
++ public:
++  PhoneSuggestionsLayout();
++  ~PhoneSuggestionsLayout() override;
++
++ protected:
++  // views::BoxLayout:
++  views::ProposedLayout CalculateProposedLayout(
++      const views::SizeBounds& bounds) const override;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SUGGESTIONS_LAYOUT_H_

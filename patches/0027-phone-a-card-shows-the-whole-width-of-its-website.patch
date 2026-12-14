@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 11:45:09 +0200
+Subject: [PATCH] phone: a card shows the whole width of its website
+
+A part as wide as a scroll bar was cut off at the right and at the bottom, in
+pixels from a size in units, and the rest was stretched.
+
+diff --git a/chrome/browser/ui/thumbnails/BUILD.gn b/chrome/browser/ui/thumbnails/BUILD.gn
+index baf5c30..32b6ecd 100644
+--- a/chrome/browser/ui/thumbnails/BUILD.gn
++++ b/chrome/browser/ui/thumbnails/BUILD.gn
+@@ -36,6 +36,7 @@ if (!is_android) {
+     ]
+ 
+     deps = [
++      "//chrome/browser/ui/phone:phone_ui",
+       "//chrome/browser/ui/tabs",
+       "//components/tabs:public",
+       "//media/capture/mojom:video_capture_buffer",
+diff --git a/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc b/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
+index bd56285..a5b03e8 100644
+--- a/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
++++ b/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
+@@ -13,6 +13,7 @@
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/no_destructor.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/tabs/tab_utils.h"
+ #include "chrome/browser/ui/thumbnails/thumbnail_scheduler.h"
+@@ -342,6 +343,15 @@ ThumbnailCaptureInfo ThumbnailTabHelper::GetInitialCaptureInfo(
+   ThumbnailCaptureInfo capture_info;
+   capture_info.source_size = source_size;
+ 
++  if (phone_ui::IsEnabled()) {
++    // The whole width of the website: its scroll bars take no room. As sharp as
++    // a card needs that is a little less than half as wide as the screen.
++    capture_info.copy_rect = gfx::Rect(source_size);
++    capture_info.target_size =
++        gfx::ScaleToCeiledSize(source_size, scale_factor / 2);
++    return capture_info;
++  }
++
+   scale_factor = std::max(scale_factor, kMinThumbnailScaleFactor);
+ 
+   // Minimum thumbnail dimension (in DIP) for tablet tabstrip previews.

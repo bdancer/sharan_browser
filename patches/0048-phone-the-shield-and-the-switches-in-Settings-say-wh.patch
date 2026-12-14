@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 16:53:14 +0200
+Subject: [PATCH] phone: the shield and the switches in Settings say what is
+ true
+
+Helium's services need two settings, and the switches showed one: all were on while nothing was fetched. The first use of the main switch is the user's yes. The shield is gray until the ad blocker has answered. No rows for the camera, the location and notifications, which the package cannot give; none for the default browser where it cannot be read or set.
+
+diff --git a/chrome/browser/resources/phone/settings.js b/chrome/browser/resources/phone/settings.js
+index 8e2730a..9621690 100644
+--- a/chrome/browser/resources/phone/settings.js
++++ b/chrome/browser/resources/phone/settings.js
+@@ -12,12 +12,31 @@ import {make, sizeText} from './util.js';
+ 
+ const page = (title, content, up = '/') => ({title, up, content});
+ 
++// Helium fetches nothing from its makers before the user has said yes once:
++// ShouldAccessServices() in components/helium_services. The first-run page
++// that asks is not shown on a phone, so the switch in services() is the
++// question, and a switch that needs the services is off until then.
++const SERVICES = 'helium.services.enabled';
++const SERVICES_ALLOWED = 'helium.services.user_consented';
++const usesServices = () => Boolean(pref(SERVICES) && pref(SERVICES_ALLOWED));
++
+ async function main() {
+   const [engines, browser] = await Promise.all([
+     ask('getSearchEnginesList'),
+     ask('requestDefaultBrowserState'),
+   ]);
+   const engine = [...engines.defaults, ...engines.actives].find(e => e.default);
++  // No row where the browser cannot find out or change it: there the phone's
++  // home screen chooses the browser for links.
++  const links = !browser.isDefault && !browser.canBeDefault ? [] : [row({
++    icon: 'world',
++    title: browser.isDefault ? 'Default Browser' :
++                               'Make This the Default Browser',
++    about: browser.isDefault ? 'Links from other apps open here.' :
++                               'Links from other apps will open here.',
++    onclick: browser.isDefault ? undefined :
++                                 () => chrome.send('setAsDefaultBrowser'),
++  })];
+   const to = (address, name, title, value) =>
+       row({icon: name, title, value, go: true, onclick: () => go(address)});
+   return {
+@@ -25,22 +44,10 @@ async function main() {
+     content: [
+       card(
+           to('/search', 'search', 'Search Engine', engine?.name ?? ''),
+-          browser.isDefault ?
+-              row({
+-                icon: 'world',
+-                title: 'Default Browser',
+-                about: 'Links from other apps open here.',
+-              }) :
+-              row({
+-                icon: 'world',
+-                title: 'Make This the Default Browser',
+-                about: 'Links from other apps will open here.',
+-                off: !browser.canBeDefault,
+-                onclick: () => chrome.send('setAsDefaultBrowser'),
+-              }),
++          ...links,
+           prefToggle(
+               'session.restore_on_startup', {
+-                icon: 'rotate',
++                icon: 'copy',
+                 title: 'Keep Tabs',
+                 about: 'Opens the tabs you had last time.',
+               },
+@@ -113,8 +120,11 @@ async function ads() {
+         }),
+         prefToggle('helium.services.ublock_assets', {
+           title: 'Update Filter Lists',
+-          about: 'Without this, the lists are as old as this browser.',
+-          off: !pref('helium.services.enabled'),
++          about: usesServices() ?
++              'Without this, the lists are as old as this browser.' :
++              'Needs Helium Services, which are off in Settings.',
++          on: Boolean(usesServices() && pref('helium.services.ublock_assets')),
++          off: !usesServices(),
+         })),
+     note(
+         'To allow ads on one website, tap the shield in the address field there.'),
+@@ -154,7 +164,7 @@ async function privacy() {
+     card(
+         picker({
+           title: 'Warn If Not Secure',
+-          about: 'Before a website opens without a secure connection',
++          about: 'Asks before a website opens unencrypted.',
+           options: [
+             {value: 0, title: 'Never'},
+             {
+@@ -206,10 +216,9 @@ const BLOCK = {
+ };
+ 
+ const PERMISSIONS = [
+-  {type: 'location', icon: 'map-pin', title: 'Location', yes: ASK},
+-  {type: 'media-stream-camera', icon: 'camera', title: 'Camera', yes: ASK},
++  // Not here: location, camera and notifications. The package has no way to
++  // them yet, and its launcher answers no for them (helium.sh).
+   {type: 'media-stream-mic', icon: 'microphone', title: 'Microphone', yes: ASK},
+-  {type: 'notifications', icon: 'bell', title: 'Notifications', yes: ASK},
+   {type: 'clipboard', icon: 'clipboard', title: 'Clipboard', yes: ASK},
+   {
+     type: 'multiple-automatic-downloads',
+@@ -858,15 +867,18 @@ function downloads() {
+ }
+ 
+ async function services() {
+-  const ENABLED = 'helium.services.enabled';
+-  const off = !pref(ENABLED);
++  const off = !usesServices();
++  const needs = key => ({on: Boolean(!off && pref(key)), off});
+   return page('Helium Services', [
+     card(toggle({
+       title: 'Use Helium Services',
+-      about: 'Anonymous services of the makers of Helium',
++      about: 'Anonymous services on the servers of the makers of Helium',
+       on: !off,
+       async change(on) {
+-        await setPref(ENABLED, on);
++        await setPref(SERVICES, on);
++        if (on) {
++          await setPref(SERVICES_ALLOWED, true);
++        }
+         refresh();
+       },
+     })),
+@@ -874,15 +886,13 @@ async function services() {
+         prefToggle('helium.services.bangs', {
+           title: 'Search Shortcuts',
+           about: '"!w moon" searches Wikipedia for the moon.',
+-          off,
++          ...needs('helium.services.bangs'),
+         }),
+-        prefToggle(
+-            'helium.services.ublock_assets',
+-            {title: 'Filter Lists for Ad Blocking', off}),
+-        prefToggle('helium.services.web_push', {
+-          title: 'Messages From Websites',
+-          about: 'Only from those that may send notifications',
+-          off,
++        // Messages from websites (web_push) need notifications, which the
++        // launcher refuses: see helium.sh.
++        prefToggle('helium.services.ublock_assets', {
++          title: 'Filter Lists for Ad Blocking',
++          ...needs('helium.services.ublock_assets'),
+         })),
+   ]);
+ }
+diff --git a/chrome/browser/ui/views/phone/phone_blocker.cc b/chrome/browser/ui/views/phone/phone_blocker.cc
+index e922be4..5a64495 100644
+--- a/chrome/browser/ui/views/phone/phone_blocker.cc
++++ b/chrome/browser/ui/views/phone/phone_blocker.cc
+@@ -50,9 +50,10 @@ PhoneBlockerState GetPhoneBlockerState(content::WebContents* contents) {
+   }
+   const std::string text = title.substr(open + 1, close - open - 1);
+   if (text == "off") {
+-    return {};
++    return {.known = true};
+   }
+-  return {.on = true, .count = text == "0" ? std::string() : text};
++  return {
++      .on = true, .known = true, .count = text == "0" ? std::string() : text};
+ }
+ 
+ void TogglePhoneBlocker(content::WebContents* contents) {
+diff --git a/chrome/browser/ui/views/phone/phone_blocker.h b/chrome/browser/ui/views/phone/phone_blocker.h
+index 48958ba..7482497 100644
+--- a/chrome/browser/ui/views/phone/phone_blocker.h
++++ b/chrome/browser/ui/views/phone/phone_blocker.h
+@@ -15,6 +15,9 @@ class WebContents;
+ struct PhoneBlockerState {
+   // Whether it blocks on the website of this tab.
+   bool on = false;
++  // False until it has said so for this tab: it has not started yet, or it
++  // does not run on this page.
++  bool known = false;
+   // What it has blocked there, as it writes it: "14", "1.2k"; may be empty.
+   std::string count;
+ };
+diff --git a/chrome/browser/ui/views/phone/phone_shield_button.cc b/chrome/browser/ui/views/phone/phone_shield_button.cc
+index 85b9b04..e636615 100644
+--- a/chrome/browser/ui/views/phone/phone_shield_button.cc
++++ b/chrome/browser/ui/views/phone/phone_shield_button.cc
+@@ -43,7 +43,13 @@ void PhoneShieldButton::Update(content::WebContents* contents, bool typing) {
+   if (!visible) {
+     return;
+   }
+-  if (GetPhoneBlockerState(contents).on) {
++  const PhoneBlockerState state = GetPhoneBlockerState(contents);
++  if (state.on && !state.known) {
++    // No check mark for what nobody has checked.
++    views::SetImageFromVectorIconWithColor(
++        this, vector_icons::kShieldIcon, kIconSize,
++        {kColorOmniboxTextDimmed, kColorOmniboxTextDimmed});
++  } else if (state.on) {
+     views::SetImageFromVectorIconWithColor(
+         this, vector_icons::kShieldCheckIcon, kIconSize,
+         {ui::kColorAlertLowSeverity, ui::kColorAlertLowSeverity});

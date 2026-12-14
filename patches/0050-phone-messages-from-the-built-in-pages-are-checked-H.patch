@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 14 Dec 2026 16:53:16 +0200
+Subject: [PATCH] phone: messages from the built-in pages are checked; History
+ knows its end
+
+A message of the wrong shape ended the browser. "Show More" was there with nothing more to show. Other Bookmarks has its arrow.
+
+diff --git a/chrome/browser/resources/phone/lists.js b/chrome/browser/resources/phone/lists.js
+index b1840db..b0603ee 100644
+--- a/chrome/browser/resources/phone/lists.js
++++ b/chrome/browser/resources/phone/lists.js
+@@ -40,8 +40,8 @@ export async function historyPage() {
+     const asked = words;
+     const next = await ask('phoneHistory', words, pages.at(-1)?.time ?? 0);
+     if (asked === words) {
+-      all = next.length === 0;
+-      pages.push(...next);
++      all = next.all;
++      pages.push(...next.pages);
+       draw();
+     }
+   };
+@@ -310,6 +310,7 @@ export async function bookmarks(url) {
+     about: node.url && (new URL(node.url).host || node.url),
+     single: true,
+     onclick: () => node.url ? open(node.url) : go(`/?id=${node.id}`),
++    go: others.includes(node),
+     end: others.includes(node) ?
+         undefined :
+         more(
+diff --git a/chrome/browser/ui/phone/phone_pages.cc b/chrome/browser/ui/phone/phone_pages.cc
+index 8bb7928..91d0e33 100644
+--- a/chrome/browser/ui/phone/phone_pages.cc
++++ b/chrome/browser/ui/phone/phone_pages.cc
+@@ -94,6 +94,9 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+ 
+   // [callback]
+   void OnPage(const base::ListValue& arguments) {
++    if (arguments.empty()) {
++      return;
++    }
+     AllowJavascript();
+     ResolveJavascriptCallback(
+         arguments[0],
+@@ -111,6 +114,9 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+ 
+   // [on]
+   void OnBlocker(const base::ListValue& arguments) {
++    if (arguments.empty() || !arguments[0].is_bool()) {
++      return;
++    }
+     auto* const registrar = extensions::ExtensionRegistrar::Get(profile());
+     if (arguments[0].GetBool()) {
+       registrar->EnableExtension(helium::kUBlockOriginComponentId);
+@@ -123,9 +129,15 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+ 
+   // [callback, words, what is older than this or 0]
+   void OnHistory(const base::ListValue& arguments) {
++    if (arguments.size() < 3 || !arguments[1].is_string() ||
++        !(arguments[2].is_double() || arguments[2].is_int())) {
++      return;
++    }
+     AllowJavascript();
+     if (!GetHistory()) {
+-      ResolveJavascriptCallback(arguments[0], base::ListValue());
++      ResolveJavascriptCallback(
++          arguments[0],
++          base::DictValue().Set("pages", base::ListValue()).Set("all", true));
+       return;
+     }
+     history::QueryOptions options;
+@@ -150,14 +162,20 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+               .Set("title", page.title())
+               .Set("time", page.visit_time().InMillisecondsFSinceUnixEpoch()));
+     }
+-    ResolveJavascriptCallback(callback, pages);
++    // `all`: nothing is older than these.
++    ResolveJavascriptCallback(callback,
++                              base::DictValue()
++                                  .Set("pages", std::move(pages))
++                                  .Set("all", !results.has_more_results()));
+   }
+ 
+   // [address, ...]
+   void OnForget(const base::ListValue& arguments) {
+     std::vector<GURL> urls;
+     for (const base::Value& url : arguments) {
+-      urls.emplace_back(url.GetString());
++      if (url.is_string()) {
++        urls.emplace_back(url.GetString());
++      }
+     }
+     if (GetHistory()) {
+       GetHistory()->DeleteURLs(urls);
+@@ -166,6 +184,9 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+ 
+   // [callback]
+   void OnDownloads(const base::ListValue& arguments) {
++    if (arguments.empty()) {
++      return;
++    }
+     AllowJavascript();
+     content::DownloadManager::DownloadVector items;
+     profile()->GetDownloadManager()->GetAllDownloads(&items);
+@@ -192,6 +213,10 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+ 
+   // [id, what]
+   void OnDownload(const base::ListValue& arguments) {
++    if (arguments.size() < 2 || !arguments[0].is_int() ||
++        !arguments[1].is_string()) {
++      return;
++    }
+     download::DownloadItem* const item =
+         profile()->GetDownloadManager()->GetDownload(arguments[0].GetInt());
+     const std::string& what = arguments[1].GetString();

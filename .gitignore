@@ -1,0 +1,7 @@
+# fetched or built, never committed
+/helium-linux/
+/tree.git/
+/dist/
+/edit/
+*.log
+__pycache__/

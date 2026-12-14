@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 18:32:40 +0200
+Subject: [PATCH] phone: the package's version on the page about the browser
+
+
+diff --git a/chrome/browser/resources/phone/settings.js b/chrome/browser/resources/phone/settings.js
+index 8071065..a2e4753 100644
+--- a/chrome/browser/resources/phone/settings.js
++++ b/chrome/browser/resources/phone/settings.js
+@@ -888,12 +888,12 @@ async function services() {
+ }
+ 
+ async function about() {
+-  const {version} = await ask('phonePage');
+-  const chromium = /Chrome\/(\d+)/.exec(navigator.userAgent)?.[1];
++  const info = await ask('phonePage');
+   return page('About Helium', [
+     card(
+-        row({title: 'Helium', value: version}),
+-        row({title: 'Made From', value: `Chromium ${chromium}`}), row({
++        info.package && row({title: 'Sharan Browser', value: info.package}),
++        row({title: 'Helium', value: info.version}),
++        row({title: 'Chromium', value: info.chromium}), row({
+           title: 'Open-Source Licenses',
+           go: true,
+           onclick: () => go('chrome://credits/'),
+diff --git a/chrome/browser/ui/phone/phone_pages.cc b/chrome/browser/ui/phone/phone_pages.cc
+index c4bfae3..8bb7928 100644
+--- a/chrome/browser/ui/phone/phone_pages.cc
++++ b/chrome/browser/ui/phone/phone_pages.cc
+@@ -9,6 +9,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -98,7 +99,11 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+         arguments[0],
+         base::DictValue()
+             .Set("colors", GetColors())
++            .Set("package",
++                 base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++                     phone_ui::kPackageSwitch))
+             .Set("version", version_info::GetHeliumVersionNumber())
++            .Set("chromium", version_info::GetVersionNumber())
+             .Set("blocksAds", extensions::ExtensionRegistry::Get(profile())
+                                   ->enabled_extensions()
+                                   .Contains(helium::kUBlockOriginComponentId)));
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+index 8635fc8..5d5d9a8 100644
+--- a/chrome/browser/ui/phone/phone_ui.h
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -19,6 +19,8 @@ namespace phone_ui {
+ // The switch itself is in chrome/common/phone/phone_switch.h.
+ // The address bar is at the bottom, unless this is given.
+ inline constexpr char kBarAtTopSwitch[] = "phone-bar-top";
++// The version of the package, for the page about the browser.
++inline constexpr char kPackageSwitch[] = "phone-package";
+ 
+ inline constexpr int kPillHeight = 40;
+ inline constexpr int kSuggestionHeight = 60;

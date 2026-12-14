@@ -1,0 +1,573 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 17:35:42 +0200
+Subject: [PATCH] phone: a phone that is held sideways
+
+
+diff --git a/chrome/browser/ui/phone/phone_page.cc b/chrome/browser/ui/phone/phone_page.cc
+index 0171c11..ab6c440 100644
+--- a/chrome/browser/ui/phone/phone_page.cc
++++ b/chrome/browser/ui/phone/phone_page.cc
+@@ -4,16 +4,30 @@
+ 
+ #include "chrome/browser/ui/phone/phone_page.h"
+ 
++#include <string>
+ #include <utility>
++#include <vector>
+ 
++#include "base/functional/callback_helpers.h"
++#include "base/json/string_escape.h"
+ #include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/ui/phone/phone_theme.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/common/chrome_isolated_world_ids.h"
++#include "chrome/grit/browser_resources.h"
++#include "content/public/browser/browser_context.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/common/url_constants.h"
+ #include "mojo/public/cpp/bindings/associated_remote.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+ #include "third_party/blink/public/mojom/page/display_cutout.mojom.h"
++#include "ui/base/resource/resource_bundle.h"
+ #include "ui/gfx/geometry/insets.h"
++#include "url/gurl.h"
+ 
+ namespace {
+ 
+@@ -24,6 +38,35 @@ Callbacks& GetCallbacks() {
+   return *callbacks;
+ }
+ 
++// Chromium's page for an error or a warning, which is not at an address that
++// could have a page of ours, and its list of licenses.
++void UsePhoneStyle(content::RenderFrameHost& frame) {
++  std::string style = ":root {";
++  for (const auto [name, color] :
++       GetPhoneCssColors(frame.GetBrowserContext()->IsOffTheRecord())) {
++    if (color.is_string()) {
++      base::StrAppend(&style, {"--", name, ":", color.GetString(), ";"});
++    }
++  }
++  base::StrAppend(
++      &style,
++      {"}", ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
++                IDR_PHONE_ERROR_CSS)});
++  // Not a <style>: the policy of such a page forbids it.
++  static constexpr char16_t kScript[] =
++      u"(() => {"
++      u"const sheet = new CSSStyleSheet();"
++      u"sheet.replaceSync($1);"
++      u"document.adoptedStyleSheets = [sheet];"
++      u"})()";
++  frame.ExecuteJavaScriptInIsolatedWorld(
++      base::ReplaceStringPlaceholders(
++          kScript,
++          std::vector{base::UTF8ToUTF16(base::GetQuotedJSONString(style))},
++          nullptr),
++      base::DoNothing(), ISOLATED_WORLD_ID_CHROME_INTERNAL);
++}
++
+ }  // namespace
+ 
+ PhonePage::PhonePage(content::RenderFrameHost* frame)
+@@ -55,13 +98,33 @@ base::CallbackListSubscription PhonePage::AddCallback(
+   return GetCallbacks().Add(std::move(callback));
+ }
+ 
+-void PhonePage::TopChanged(chrome::mojom::PhonePageTopPtr top) {
+-  if (top->covers_notch && !top_.covers_notch) {
+-    mojo::AssociatedRemote<blink::mojom::DisplayCutoutClient> client;
+-    render_frame_host().GetRemoteAssociatedInterfaces()->GetInterface(&client);
+-    client->SetSafeArea(gfx::Insets::TLBR(phone_ui::NotchBottom(), 0, 0, 0));
++// static
++void PhonePage::UpdateSafeArea(content::WebContents* contents) {
++  if (PhonePage* const page =
++          GetForCurrentDocument(contents->GetPrimaryMainFrame())) {
++    page->SendSafeArea();
++  }
++}
++
++void PhonePage::SendSafeArea() {
++  const int safe_area = top_.covers_notch ? phone_ui::NotchBottom() : 0;
++  if (safe_area == safe_area_) {
++    return;
+   }
++  safe_area_ = safe_area;
++  mojo::AssociatedRemote<blink::mojom::DisplayCutoutClient> client;
++  render_frame_host().GetRemoteAssociatedInterfaces()->GetInterface(&client);
++  client->SetSafeArea(gfx::Insets::TLBR(safe_area, 0, 0, 0));
++}
++
++void PhonePage::TopChanged(chrome::mojom::PhonePageTopPtr top) {
+   top_ = *top;
++  SendSafeArea();
++  const GURL& url = render_frame_host().GetLastCommittedURL();
++  if (render_frame_host().IsErrorDocument() ||
++      (url.SchemeIs(content::kChromeUIScheme) && url.host() == "credits")) {
++    UsePhoneStyle(render_frame_host());
++  }
+   if (render_frame_host().IsInPrimaryMainFrame()) {
+     GetCallbacks().Notify(
+         content::WebContents::FromRenderFrameHost(&render_frame_host()));
+diff --git a/chrome/browser/ui/phone/phone_page.h b/chrome/browser/ui/phone/phone_page.h
+index 53a664c..618a39c 100644
+--- a/chrome/browser/ui/phone/phone_page.h
++++ b/chrome/browser/ui/phone/phone_page.h
+@@ -32,6 +32,9 @@ class PhonePage : public content::DocumentUserData<PhonePage>,
+   static const chrome::mojom::PhonePageTop& GetTop(
+       content::WebContents* contents);
+ 
++  // Tells that document how far the notch reaches into it, if it has changed.
++  static void UpdateSafeArea(content::WebContents* contents);
++
+   // `callback` runs when the top of the document that is shown has changed.
+   static base::CallbackListSubscription AddCallback(
+       base::RepeatingCallback<void(content::WebContents*)> callback);
+@@ -43,7 +46,11 @@ class PhonePage : public content::DocumentUserData<PhonePage>,
+   friend class content::DocumentUserData<PhonePage>;
+   explicit PhonePage(content::RenderFrameHost* frame);
+ 
++  void SendSafeArea();
++
+   chrome::mojom::PhonePageTop top_;
++  // What the document was told last.
++  int safe_area_ = 0;
+   mojo::AssociatedReceiver<chrome::mojom::PhonePage> receiver_{this};
+ 
+   DOCUMENT_USER_DATA_KEY_DECL();
+diff --git a/chrome/browser/ui/phone/phone_ui.cc b/chrome/browser/ui/phone/phone_ui.cc
+index 1e5ee49..a12d3a7 100644
+--- a/chrome/browser/ui/phone/phone_ui.cc
++++ b/chrome/browser/ui/phone/phone_ui.cc
+@@ -20,6 +20,8 @@ bool CoversScreen() {
+   return covers;
+ }
+ 
++bool g_is_wide = false;
++
+ }  // namespace
+ 
+ bool IsEnabled() {
+@@ -39,7 +41,11 @@ bool IsBarAtBottom() {
+ }
+ 
+ int NotchBottom() {
+-  return CoversScreen() ? kNotchHeight : 0;
++  return CoversScreen() && !g_is_wide ? kNotchHeight : 0;
++}
++
++void SetWindowSize(const gfx::Size& size) {
++  g_is_wide = size.width() > size.height();
+ }
+ 
+ int BarHeight() {
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+index fd4fa5d..06eaa5e 100644
+--- a/chrome/browser/ui/phone/phone_ui.h
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -6,6 +6,7 @@
+ #define CHROME_BROWSER_UI_PHONE_PHONE_UI_H_
+ 
+ #include "chrome/common/phone/phone_switch.h"
++#include "ui/gfx/geometry/size.h"
+ 
+ // The one switch of the phone interface and its measurements. Without
+ // --phone-ui nothing in here has an effect and the desktop layout is untouched.
+@@ -37,8 +38,11 @@ bool IsBarAtTop();
+ // False without --phone-ui.
+ bool IsBarAtBottom();
+ 
+-// The lower edge of the notch in the window: 0 if the window starts below it.
++// The lower edge of the notch in the window: 0 if the window starts below it,
++// which one that the home screen has turned always does.
+ int NotchBottom();
++// All windows have the same size.
++void SetWindowSize(const gfx::Size& size);
+ 
+ // The first row in which our own interface may draw.
+ inline int SafeTop() {
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+index 70afb16..c4d8efa 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+@@ -39,6 +39,8 @@ BrowserViewPhoneLayoutImpl::CalculateProposedLayout(
+     const BrowserLayoutParams& browser_params) const {
+   ProposedLayout layout;
+   BrowserLayoutParams params = browser_params;
++  // What follows, here and elsewhere, depends on it.
++  phone_ui::SetWindowSize(params.visual_client_area.size());
+ 
+   if (views().window_scrim) {
+     layout.AddChild(views().window_scrim, params.visual_client_area);
+diff --git a/chrome/browser/ui/views/phone/phone_bar_slide.cc b/chrome/browser/ui/views/phone/phone_bar_slide.cc
+index 5988af2..993152f 100644
+--- a/chrome/browser/ui/views/phone/phone_bar_slide.cc
++++ b/chrome/browser/ui/views/phone/phone_bar_slide.cc
+@@ -164,6 +164,9 @@ void PhoneBarSlide::OnTabStripModelChanged(
+   Show();
+   scrolling_ = false;
+   Observe(selection.new_contents);
++  if (web_contents()) {
++    PhonePage::UpdateSafeArea(web_contents());
++  }
+   Show();
+   // It was laid out with what the former tab has at its top.
+   LayOutWebsite();
+@@ -178,6 +181,20 @@ void PhoneBarSlide::OnWidgetThemeChanged(views::Widget* widget) {
+   UpdateTop();
+ }
+ 
++void PhoneBarSlide::OnWidgetBoundsChanged(views::Widget* widget,
++                                          const gfx::Rect& new_bounds) {
++  // The phone was turned, or the keyboard came.
++  if (web_contents()) {
++    PhonePage::UpdateSafeArea(web_contents());
++  }
++  if (GetStripHeight() != strip_height_ ||
++      GetMinStripHeight() != min_strip_height_) {
++    LayOutWebsite();
++  }
++  MoveWebsite();
++  UpdateTop();
++}
++
+ void PhoneBarSlide::DidFinishNavigation(content::NavigationHandle* handle) {
+   if (handle->IsInPrimaryMainFrame() && handle->HasCommitted() &&
+       !handle->IsSameDocument()) {
+@@ -200,6 +217,12 @@ void PhoneBarSlide::OnBackgroundColorChanged() {
+   UpdateTop();
+ }
+ 
++void PhoneBarSlide::DidFirstVisuallyNonEmptyPaint() {
++  // Until now nobody was told about a color, and after that only of one that is
++  // not the former page's.
++  UpdateTop();
++}
++
+ int PhoneBarSlide::ToPixels(int dips) const {
+   const aura::Window* const window = browser_view_->GetNativeWindow();
+   const aura::WindowTreeHost* const host = window ? window->GetHost() : nullptr;
+@@ -337,8 +360,11 @@ SkColor PhoneBarSlide::GetHeaderColor() const {
+   if (color) {
+     return SkColorSetA(*color, SK_AlphaOPAQUE);
+   }
++  // Chromium's pages for errors say white, and have the phone's colors.
+   const SkColor said =
+-      web_contents()->GetThemeColor().value_or(SK_ColorTRANSPARENT);
++      web_contents()->GetPrimaryMainFrame()->IsErrorDocument()
++          ? SK_ColorTRANSPARENT
++          : web_contents()->GetThemeColor().value_or(SK_ColorTRANSPARENT);
+   return SkColorGetA(said) == SK_AlphaOPAQUE
+              ? said
+              : web_contents()->GetBackgroundColor().value_or(GetPageColor());
+diff --git a/chrome/browser/ui/views/phone/phone_bar_slide.h b/chrome/browser/ui/views/phone/phone_bar_slide.h
+index 569d1c2..1a49c44 100644
+--- a/chrome/browser/ui/views/phone/phone_bar_slide.h
++++ b/chrome/browser/ui/views/phone/phone_bar_slide.h
+@@ -83,6 +83,8 @@ class PhoneBarSlide : public TopControlsSlideController,
+   // views::WidgetObserver:
+   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
+   void OnWidgetThemeChanged(views::Widget* widget) override;
++  void OnWidgetBoundsChanged(views::Widget* widget,
++                             const gfx::Rect& new_bounds) override;
+ 
+   // content::WebContentsObserver:
+   void DidFinishNavigation(content::NavigationHandle* handle) override;
+@@ -90,6 +92,7 @@ class PhoneBarSlide : public TopControlsSlideController,
+       base::TerminationStatus status) override;
+   void DidChangeThemeColor() override;
+   void OnBackgroundColorChanged() override;
++  void DidFirstVisuallyNonEmptyPaint() override;
+ 
+  private:
+   int ToPixels(int dips) const;
+diff --git a/chrome/browser/ui/views/phone/phone_full_screen.cc b/chrome/browser/ui/views/phone/phone_full_screen.cc
+index 1054e24..8fb0129 100644
+--- a/chrome/browser/ui/views/phone/phone_full_screen.cc
++++ b/chrome/browser/ui/views/phone/phone_full_screen.cc
+@@ -25,15 +25,22 @@
+ #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
+ #include "third_party/blink/public/mojom/input/input_event_result.mojom-shared.h"
++#include "ui/aura/env.h"
+ #include "ui/aura/window.h"
++#include "ui/aura/window_tree_host.h"
+ #include "ui/compositor/paint_recorder.h"
+ #include "ui/compositor/scoped_layer_animation_settings.h"
++#include "ui/display/display.h"
++#include "ui/display/screen.h"
+ #include "ui/events/event.h"
++#include "ui/events/gestures/gesture_recognizer.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/font_list.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/size.h"
++#include "ui/gfx/geometry/size_f.h"
++#include "ui/gfx/geometry/transform.h"
+ #include "ui/gfx/geometry/vector2d_f.h"
+ #include "ui/wm/public/activation_client.h"
+ #include "url/origin.h"
+@@ -52,6 +59,9 @@ constexpr float kSwipe = 90;
+ // A swipe from above here is never the page's.
+ constexpr float kTop = 120;
+ 
++// The browser sends moves until the website has answered the ones before.
++constexpr base::TimeDelta kSwipeEnds = base::Milliseconds(100);
++
+ const void* const kHintKey = &kHintKey;
+ 
+ // The website in a tab that had the hint last.
+@@ -74,11 +84,15 @@ PhoneFullScreen::PhoneFullScreen(BrowserWindowInterface* browser,
+   hint_.set_delegate(this);
+   hint_.SetFillsBoundsOpaquely(false);
+   hint_.SetOpacity(0);
++  host_.Observe(window_->GetHost());
++  TurnAsHeld();
+ }
+ 
+ PhoneFullScreen::~PhoneFullScreen() {
+   StopListening();
+   window_->RemovePreTargetHandler(this);
++  host_.Reset();  // Or the phone, still held sideways, would turn it again.
++  Turn(display::Display::ROTATE_0);
+ }
+ 
+ void PhoneFullScreen::ShowHint() {
+@@ -99,10 +113,8 @@ void PhoneFullScreen::ShowHint() {
+   const gfx::Size size(
+       gfx::Canvas::GetStringWidth(kHint, HintFont()) + 2 * kHintPadding,
+       kHintHeight);
+-  hint_.SetBounds(
+-      gfx::Rect(gfx::Point((window_->bounds().width() - size.width()) / 2,
+-                           phone_ui::SafeTop()),
+-                size));
++  hint_.SetBounds(gfx::Rect(size));
++  PlaceHint();
+   window_->layer()->Add(&hint_);
+   window_->layer()->StackAtTop(&hint_);
+   hint_.SchedulePaint(gfx::Rect(size));
+@@ -143,10 +155,15 @@ void PhoneFullScreen::OnTouchEvent(ui::TouchEvent* event) {
+       const gfx::Vector2dF way = at - *start_;
+       if (way.y() >= kSwipe && way.y() > 2 * std::abs(way.x()) &&
+           (start_->y() < kTop || !used_by_page_)) {
+-        // This object goes with full screen.
+-        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-            FROM_HERE, base::BindOnce(&PhoneFullScreen::Leave,
+-                                      weak_factory_.GetWeakPtr()));
++        // Or the page would glide on in its window.
++        aura::Env::GetInstance()
++            ->gesture_recognizer()
++            ->CancelActiveTouchesExcept(nullptr);
++        // And the last of the swipe would move it, so that has to be over.
++        base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++            FROM_HERE,
++            base::BindOnce(&PhoneFullScreen::Leave, weak_factory_.GetWeakPtr()),
++            kSwipeEnds);
+       }
+       start_.reset();
+       return;
+@@ -160,6 +177,17 @@ void PhoneFullScreen::OnTouchEvent(ui::TouchEvent* event) {
+   }
+ }
+ 
++void PhoneFullScreen::OnDisplayMetricsChanged(const display::Display& display,
++                                              uint32_t changed_metrics) {
++  if (changed_metrics & DISPLAY_METRIC_ROTATION) {
++    Turn(display.rotation());
++  }
++}
++
++void PhoneFullScreen::OnHostResized(aura::WindowTreeHost* host) {
++  TurnAsHeld();
++}
++
+ void PhoneFullScreen::OnPaintLayer(const ui::PaintContext& context) {
+   const PhoneColors& colors =
+       GetPhoneColors(browser_->GetProfile()->IsOffTheRecord());
+@@ -234,6 +262,46 @@ void PhoneFullScreen::LeaveIfInactive() {
+   }
+ }
+ 
++void PhoneFullScreen::PlaceHint() {
++  // Beside the notch if it is at the top.
++  hint_.SetBounds(gfx::Rect(
++      gfx::Point((window_->bounds().width() - hint_.bounds().width()) / 2,
++                 is_turned_ ? phone_ui::kNotchGap : phone_ui::SafeTop()),
++      hint_.bounds().size()));
++}
++
++void PhoneFullScreen::TurnAsHeld() {
++  Turn(display::Screen::Get()->GetDisplayNearestWindow(window_).rotation());
++}
++
++void PhoneFullScreen::Turn(display::Display::Rotation rotation) {
++  // Upside down is upright: the notch would be at the lower edge.
++  aura::WindowTreeHost* const host = window_->GetHost();
++  const gfx::Size window =
++      host ? host->GetBoundsInPixels().size() : gfx::Size();
++  const bool wide = window.width() > window.height();
++  const bool clockwise = !wide && rotation == display::Display::ROTATE_90;
++  const bool counterclockwise =
++      !wide && rotation == display::Display::ROTATE_270;
++  if (!host || (!is_turned_ && !clockwise && !counterclockwise)) {
++    return;
++  }
++  is_turned_ = clockwise || counterclockwise;
++  gfx::SizeF size(host->GetBoundsInPixels().size());
++  size.InvScale(host->device_scale_factor());
++  gfx::Transform transform;
++  if (clockwise) {
++    transform = gfx::Transform::Affine(0, 1, -1, 0, size.width(), 0);
++  } else if (counterclockwise) {
++    transform = gfx::Transform::Affine(0, -1, 1, 0, 0, size.height());
++  }
++  // This resizes the root window, and that comes back here.
++  if (host->window()->transform() != transform) {
++    host->SetRootTransform(transform);
++  }
++  PlaceHint();
++}
++
+ void PhoneFullScreen::FadeHint(float opacity) {
+   ui::ScopedLayerAnimationSettings animation(hint_.GetAnimator());
+   animation.SetTransitionDuration(kHintFade);
+diff --git a/chrome/browser/ui/views/phone/phone_full_screen.h b/chrome/browser/ui/views/phone/phone_full_screen.h
+index f138043..03cccff 100644
+--- a/chrome/browser/ui/views/phone/phone_full_screen.h
++++ b/chrome/browser/ui/views/phone/phone_full_screen.h
+@@ -11,10 +11,15 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
+ #include "base/timer/timer.h"
+ #include "content/public/browser/render_widget_host.h"
++#include "ui/aura/window_tree_host.h"
++#include "ui/aura/window_tree_host_observer.h"
+ #include "ui/compositor/layer_delegate.h"
+ #include "ui/compositor/layer_textured.h"
++#include "ui/display/display.h"
++#include "ui/display/display_observer.h"
+ #include "ui/events/event_handler.h"
+ #include "ui/events/pointer_details.h"
+ #include "ui/events/types/event_type.h"
+@@ -31,7 +36,14 @@ class Window;
+ // itself (a game, a list) keeps its swipes, except those from the upper edge.
+ //
+ // In place of Chromium's bubble, which names the Esc key.
++//
++// Jolla's home screen does not turn a window when the phone is turned, it only
++// tells. What is in full screen turns by itself here, with everything above it.
++// A home screen that does turn the window makes it wide, and nothing is left to
++// be done.
+ class PhoneFullScreen : public ui::EventHandler,
++                        public display::DisplayObserver,
++                        public aura::WindowTreeHostObserver,
+                         public ui::LayerDelegate,
+                         public content::RenderWidgetHost::InputEventObserver {
+  public:
+@@ -47,6 +59,13 @@ class PhoneFullScreen : public ui::EventHandler,
+   // ui::EventHandler:
+   void OnTouchEvent(ui::TouchEvent* event) override;
+ 
++  // display::DisplayObserver:
++  void OnDisplayMetricsChanged(const display::Display& display,
++                               uint32_t changed_metrics) override;
++
++  // aura::WindowTreeHostObserver:
++  void OnHostResized(aura::WindowTreeHost* host) override;
++
+   // ui::LayerDelegate:
+   void OnPaintLayer(const ui::PaintContext& context) override;
+   void OnDeviceScaleFactorChanged(float old_scale, float new_scale) override {}
+@@ -65,6 +84,11 @@ class PhoneFullScreen : public ui::EventHandler,
+   void Leave();
+   void LeaveIfInactive();
+   void FadeHint(float opacity);
++  void PlaceHint();
++
++  // As the phone is held.
++  void Turn(display::Display::Rotation rotation);
++  void TurnAsHeld();
+ 
+   const raw_ptr<BrowserWindowInterface> browser_;
+   const raw_ptr<aura::Window> window_;
+@@ -76,6 +100,10 @@ class PhoneFullScreen : public ui::EventHandler,
+   // The IDs of their processes and their own.
+   std::vector<std::pair<int, int>> listened_;
+ 
++  bool is_turned_ = false;
++  display::ScopedDisplayObserver display_observer_{this};
++  base::ScopedObservation<aura::WindowTreeHost, aura::WindowTreeHostObserver>
++      host_{this};
+   ui::LayerTextured hint_;
+   base::OneShotTimer hint_timer_;
+   base::WeakPtrFactory<PhoneFullScreen> weak_factory_{this};
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+index fb96d56..fe668e0 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+@@ -34,6 +34,8 @@
+ #include "ui/display/screen.h"
+ #include "ui/display/types/display_constants.h"
+ #include "ui/gfx/geometry/dip_util.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/size_conversions.h"
+ #include "ui/ozone/public/ozone_platform.h"
+ #include "ui/platform_window/extensions/begin_frame_source_extension.h"
+ #include "ui/platform_window/extensions/workspace_extension.h"
+@@ -983,9 +985,19 @@ gfx::Transform DesktopWindowTreeHostPlatform::GetRootTransform() const {
+ 
+   gfx::Transform transform;
+   transform.Scale(scale, scale);
++  if (platform_window() && root_window->layer()) {
++    transform *= root_window->layer()->transform();
++  }
+   return transform;
+ }
+ 
++void DesktopWindowTreeHostPlatform::SetRootTransform(
++    const gfx::Transform& transform) {
++  WindowTreeHostPlatform::SetRootTransform(transform);
++  // For the widget in the window.
++  OnHostResizedInPixels(GetBoundsInPixels().size());
++}
++
+ void DesktopWindowTreeHostPlatform::ShowImpl() {
+   Show(ui::mojom::WindowShowState::kNormal, gfx::Rect());
+ }
+@@ -996,7 +1008,15 @@ void DesktopWindowTreeHostPlatform::HideImpl() {
+ }
+ 
+ gfx::Rect DesktopWindowTreeHostPlatform::CalculateRootWindowBounds() const {
+-  return gfx::Rect(platform_window()->GetBoundsInDIP().size());
++  // A turned window is as wide as the platform's one is high.
++  const gfx::Rect bounds(platform_window()->GetBoundsInDIP().size());
++  const gfx::Transform transform = window()->layer()->transform();
++  return transform.IsIdentity()
++             ? bounds
++             : gfx::Rect(gfx::ToCeiledSize(
++                   transform.InverseMapRect(gfx::RectF(bounds))
++                       .value_or(gfx::RectF(bounds))
++                       .size()));
+ }
+ 
+ gfx::Rect DesktopWindowTreeHostPlatform::GetBoundsInDIP() const {
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
+index e8926ee..22ee8fe 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
+@@ -149,6 +149,7 @@ class VIEWS_EXPORT DesktopWindowTreeHostPlatform
+ 
+   // WindowTreeHost:
+   gfx::Transform GetRootTransform() const override;
++  void SetRootTransform(const gfx::Transform& transform) override;
+   void ShowImpl() override;
+   void HideImpl() override;
+   gfx::Rect CalculateRootWindowBounds() const override;

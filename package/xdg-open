@@ -1,0 +1,3 @@
+#!/bin/sh
+# Chromium's way to other programs. From inside the jail only the phone itself can start them.
+exec dbus-send --session --type=method_call --dest=org.sailfishos.fileservice / org.sailfishos.fileservice.openUrl "string:$1"

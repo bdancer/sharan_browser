@@ -1,0 +1,350 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 23:53:18 +0200
+Subject: [PATCH] wayland: bring a window to the front on Sailfish
+
+Its compositor has no xdg_activation_v1. It has Qt's surface extension, whose
+raise request does the same.
+
+diff --git a/third_party/wayland-protocols/BUILD.gn b/third_party/wayland-protocols/BUILD.gn
+index 0719947..a48e6ed 100644
+--- a/third_party/wayland-protocols/BUILD.gn
++++ b/third_party/wayland-protocols/BUILD.gn
+@@ -107,6 +107,10 @@ wayland_protocol("org_kde_kwin_appmenu") {
+   sources = [ "kde/src/src/protocols/appmenu.xml" ]
+ }
+ 
++wayland_protocol("qt_surface_extension") {
++  sources = [ "kde/src/src/protocols/surface-extension.xml" ]
++}
++
+ wayland_protocol("org_kde_kwin_idle") {
+   sources = [ "kde/src/src/protocols/idle.xml" ]
+ }
+diff --git a/ui/ozone/platform/wayland/BUILD.gn b/ui/ozone/platform/wayland/BUILD.gn
+index 1872235..97f0779 100644
+--- a/ui/ozone/platform/wayland/BUILD.gn
++++ b/ui/ozone/platform/wayland/BUILD.gn
+@@ -68,6 +68,8 @@ source_set("wayland") {
+     "host/org_kde_kwin_idle.h",
+     "host/overlay_prioritizer.cc",
+     "host/overlay_prioritizer.h",
++    "host/qt_surface_extension.cc",
++    "host/qt_surface_extension.h",
+     "host/single_pixel_buffer.cc",
+     "host/single_pixel_buffer.h",
+     "host/span_style.h",
+@@ -270,6 +272,7 @@ source_set("wayland") {
+     "//third_party/wayland-protocols:linux_drm_syncobj_protocol",
+     "//third_party/wayland-protocols:org_kde_kwin_appmenu",
+     "//third_party/wayland-protocols:org_kde_kwin_idle",
++    "//third_party/wayland-protocols:qt_surface_extension",
+     "//third_party/wayland-protocols:pointer_constraints_protocol",
+     "//third_party/wayland-protocols:pointer_gestures_protocol",
+     "//third_party/wayland-protocols:presentation_time_protocol",
+diff --git a/ui/ozone/platform/wayland/common/wayland_object.cc b/ui/ozone/platform/wayland/common/wayland_object.cc
+index 390c605..d438ed3 100644
+--- a/ui/ozone/platform/wayland/common/wayland_object.cc
++++ b/ui/ozone/platform/wayland/common/wayland_object.cc
+@@ -25,6 +25,7 @@
+ #include <presentation-time-client-protocol.h>
+ #include <primary-selection-unstable-v1-client-protocol.h>
+ #include <relative-pointer-unstable-v1-client-protocol.h>
++#include <surface-extension-client-protocol.h>
+ #include <single-pixel-buffer-v1-client-protocol.h>
+ #include <tablet-unstable-v2-client-protocol.h>
+ #include <text-input-extension-unstable-v1-client-protocol.h>
+@@ -161,6 +162,8 @@ IMPLEMENT_WAYLAND_OBJECT_TRAITS_WITH_DELETER(org_kde_kwin_appmenu,
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(org_kde_kwin_appmenu_manager)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(org_kde_kwin_idle)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(org_kde_kwin_idle_timeout)
++IMPLEMENT_WAYLAND_OBJECT_TRAITS(qt_extended_surface)
++IMPLEMENT_WAYLAND_OBJECT_TRAITS(qt_surface_extension)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(overlay_prioritized_surface)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(overlay_prioritizer)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(wl_buffer)
+diff --git a/ui/ozone/platform/wayland/common/wayland_object.h b/ui/ozone/platform/wayland/common/wayland_object.h
+index 1a9ecbe..81e78fe 100644
+--- a/ui/ozone/platform/wayland/common/wayland_object.h
++++ b/ui/ozone/platform/wayland/common/wayland_object.h
+@@ -113,6 +113,8 @@ DECLARE_WAYLAND_OBJECT_TRAITS(org_kde_kwin_appmenu)
+ DECLARE_WAYLAND_OBJECT_TRAITS(org_kde_kwin_appmenu_manager)
+ DECLARE_WAYLAND_OBJECT_TRAITS(org_kde_kwin_idle)
+ DECLARE_WAYLAND_OBJECT_TRAITS(org_kde_kwin_idle_timeout)
++DECLARE_WAYLAND_OBJECT_TRAITS(qt_extended_surface)
++DECLARE_WAYLAND_OBJECT_TRAITS(qt_surface_extension)
+ DECLARE_WAYLAND_OBJECT_TRAITS(overlay_prioritized_surface)
+ DECLARE_WAYLAND_OBJECT_TRAITS(overlay_prioritizer)
+ DECLARE_WAYLAND_OBJECT_TRAITS(wl_buffer)
+diff --git a/ui/ozone/platform/wayland/host/qt_surface_extension.cc b/ui/ozone/platform/wayland/host/qt_surface_extension.cc
+new file mode 100644
+index 0000000..c2c9610
+--- /dev/null
++++ b/ui/ozone/platform/wayland/host/qt_surface_extension.cc
+@@ -0,0 +1,84 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/wayland/host/qt_surface_extension.h"
++
++#include <surface-extension-client-protocol.h>
++
++#include "base/check_op.h"
++#include "ui/ozone/platform/wayland/host/wayland_connection.h"
++#include "ui/ozone/platform/wayland/host/wayland_surface.h"
++#include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
++
++namespace ui {
++
++namespace {
++constexpr uint32_t kVersion = 1;
++}  // namespace
++
++QtExtendedSurface::QtExtendedSurface(qt_extended_surface* surface,
++                                     WaylandToplevelWindow* window)
++    : surface_(surface), window_(window) {
++  static constexpr qt_extended_surface_listener kListener = {
++      .onscreen_visibility = &OnVisibility,
++      .set_generic_property = &OnProperty,
++      .close = &OnClose,
++  };
++  qt_extended_surface_add_listener(surface_.get(), &kListener, this);
++}
++
++QtExtendedSurface::~QtExtendedSurface() = default;
++
++void QtExtendedSurface::Raise() {
++  qt_extended_surface_raise(surface_.get());
++}
++
++// static
++void QtExtendedSurface::OnVisibility(void* data,
++                                     qt_extended_surface*,
++                                     int32_t visible) {}
++
++// static
++void QtExtendedSurface::OnProperty(void* data,
++                                   qt_extended_surface*,
++                                   const char* name,
++                                   wl_array* value) {}
++
++// static
++void QtExtendedSurface::OnClose(void* data, qt_extended_surface*) {
++  static_cast<QtExtendedSurface*>(data)->window_->OnCloseRequest();
++}
++
++// static
++void QtSurfaceExtension::Instantiate(WaylandConnection* connection,
++                                     wl_registry* registry,
++                                     uint32_t name,
++                                     const std::string& interface,
++                                     uint32_t version) {
++  CHECK_EQ(interface, kInterfaceName);
++  if (connection->qt_surface_extension_ ||
++      !wl::CanBind(interface, version, kVersion, kVersion)) {
++    return;
++  }
++  if (auto extension =
++          wl::Bind<qt_surface_extension>(registry, name, kVersion)) {
++    connection->qt_surface_extension_ =
++        std::make_unique<QtSurfaceExtension>(extension.release());
++  }
++}
++
++QtSurfaceExtension::QtSurfaceExtension(qt_surface_extension* extension)
++    : extension_(extension) {}
++
++QtSurfaceExtension::~QtSurfaceExtension() = default;
++
++std::unique_ptr<QtExtendedSurface> QtSurfaceExtension::Extend(
++    WaylandToplevelWindow* window) {
++  return std::make_unique<QtExtendedSurface>(
++      qt_surface_extension_get_extended_surface(
++          extension_.get(), window->root_surface()->surface()),
++      window);
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/wayland/host/qt_surface_extension.h b/ui/ozone/platform/wayland/host/qt_surface_extension.h
+new file mode 100644
+index 0000000..7758f44
+--- /dev/null
++++ b/ui/ozone/platform/wayland/host/qt_surface_extension.h
+@@ -0,0 +1,67 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_WAYLAND_HOST_QT_SURFACE_EXTENSION_H_
++#define UI_OZONE_PLATFORM_WAYLAND_HOST_QT_SURFACE_EXTENSION_H_
++
++#include <memory>
++#include <string>
++
++#include "base/memory/raw_ptr.h"
++#include "ui/ozone/platform/wayland/common/wayland_object.h"
++
++namespace ui {
++
++class WaylandConnection;
++class WaylandToplevelWindow;
++
++// What Sailfish's compositor has in place of xdg_activation_v1: a window can
++// ask to come to the front.
++class QtExtendedSurface {
++ public:
++  QtExtendedSurface(qt_extended_surface* surface,
++                    WaylandToplevelWindow* window);
++  QtExtendedSurface(const QtExtendedSurface&) = delete;
++  QtExtendedSurface& operator=(const QtExtendedSurface&) = delete;
++  ~QtExtendedSurface();
++
++  void Raise();
++
++ private:
++  static void OnVisibility(void* data, qt_extended_surface*, int32_t visible);
++  static void OnProperty(void* data,
++                         qt_extended_surface*,
++                         const char* name,
++                         wl_array* value);
++  static void OnClose(void* data, qt_extended_surface*);
++
++  wl::Object<qt_extended_surface> surface_;
++  const raw_ptr<WaylandToplevelWindow> window_;
++};
++
++class QtSurfaceExtension
++    : public wl::GlobalObjectRegistrar<QtSurfaceExtension> {
++ public:
++  static constexpr char kInterfaceName[] = "qt_surface_extension";
++
++  static void Instantiate(WaylandConnection* connection,
++                          wl_registry* registry,
++                          uint32_t name,
++                          const std::string& interface,
++                          uint32_t version);
++
++  explicit QtSurfaceExtension(qt_surface_extension* extension);
++  QtSurfaceExtension(const QtSurfaceExtension&) = delete;
++  QtSurfaceExtension& operator=(const QtSurfaceExtension&) = delete;
++  ~QtSurfaceExtension();
++
++  std::unique_ptr<QtExtendedSurface> Extend(WaylandToplevelWindow* window);
++
++ private:
++  wl::Object<qt_surface_extension> extension_;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_WAYLAND_HOST_QT_SURFACE_EXTENSION_H_
+diff --git a/ui/ozone/platform/wayland/host/wayland_connection.cc b/ui/ozone/platform/wayland/host/wayland_connection.cc
+index c9efd82..fbcb0d0 100644
+--- a/ui/ozone/platform/wayland/host/wayland_connection.cc
++++ b/ui/ozone/platform/wayland/host/wayland_connection.cc
+@@ -36,6 +36,7 @@
+ #include "ui/ozone/platform/wayland/host/org_kde_kwin_appmenu.h"
+ #include "ui/ozone/platform/wayland/host/org_kde_kwin_idle.h"
+ #include "ui/ozone/platform/wayland/host/overlay_prioritizer.h"
++#include "ui/ozone/platform/wayland/host/qt_surface_extension.h"
+ #include "ui/ozone/platform/wayland/host/proxy/wayland_proxy_impl.h"
+ #include "ui/ozone/platform/wayland/host/single_pixel_buffer.h"
+ #include "ui/ozone/platform/wayland/host/toplevel_icon_manager.h"
+@@ -164,6 +165,8 @@ bool WaylandConnection::Initialize(bool use_threaded_polling) {
+                               &OrgKdeKwinIdle::Instantiate);
+   RegisterGlobalObjectFactory(OverlayPrioritizer::kInterfaceName,
+                               &OverlayPrioritizer::Instantiate);
++  RegisterGlobalObjectFactory(QtSurfaceExtension::kInterfaceName,
++                              &QtSurfaceExtension::Instantiate);
+   RegisterGlobalObjectFactory(SinglePixelBuffer::kInterfaceName,
+                               &SinglePixelBuffer::Instantiate);
+   RegisterGlobalObjectFactory(ToplevelIconManager::kInterfaceName,
+diff --git a/ui/ozone/platform/wayland/host/wayland_connection.h b/ui/ozone/platform/wayland/host/wayland_connection.h
+index 3eb4d83..53be48c 100644
+--- a/ui/ozone/platform/wayland/host/wayland_connection.h
++++ b/ui/ozone/platform/wayland/host/wayland_connection.h
+@@ -45,6 +45,7 @@ class GtkPrimarySelectionDeviceManager;
+ class OrgKdeKwinAppmenuManager;
+ class OrgKdeKwinIdle;
+ class OverlayPrioritizer;
++class QtSurfaceExtension;
+ class SinglePixelBuffer;
+ class WaylandBufferFactory;
+ class WaylandBufferManagerHost;
+@@ -207,6 +208,10 @@ class WaylandConnection {
+ 
+   OrgKdeKwinIdle* org_kde_kwin_idle() { return org_kde_kwin_idle_.get(); }
+ 
++  QtSurfaceExtension* qt_surface_extension() const {
++    return qt_surface_extension_.get();
++  }
++
+   ZwpPrimarySelectionDeviceManager* zwp_primary_selection_device_manager()
+       const {
+     return zwp_primary_selection_device_manager_.get();
+@@ -327,6 +332,7 @@ class WaylandConnection {
+   friend class OrgKdeKwinAppmenuManager;
+   friend class OrgKdeKwinIdle;
+   friend class OverlayPrioritizer;
++  friend class QtSurfaceExtension;
+   friend class SinglePixelBuffer;
+   friend class ToplevelIconManager;
+   friend class WaylandCursorFactory;
+@@ -484,6 +490,7 @@ class WaylandConnection {
+   // Objects specific to KDE Plasma desktop environment.
+   std::unique_ptr<OrgKdeKwinAppmenuManager> org_kde_kwin_appmenu_manager_;
+   std::unique_ptr<OrgKdeKwinIdle> org_kde_kwin_idle_;
++  std::unique_ptr<QtSurfaceExtension> qt_surface_extension_;
+ 
+   std::unique_ptr<WaylandDataDragController> data_drag_controller_;
+   std::unique_ptr<WaylandWindowDragController> window_drag_controller_;
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+index 2d345c0d..b331e8b 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -24,6 +24,7 @@
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/ozone/platform/wayland/host/dump_util.h"
+ #include "ui/ozone/platform/wayland/host/org_kde_kwin_appmenu.h"
++#include "ui/ozone/platform/wayland/host/qt_surface_extension.h"
+ #include "ui/ozone/platform/wayland/host/wayland_bubble.h"
+ #include "ui/ozone/platform/wayland/host/wayland_buffer_manager_host.h"
+ #include "ui/ozone/platform/wayland/host/wayland_connection.h"
+@@ -429,6 +430,16 @@ void WaylandToplevelWindow::Activate() {
+                          weak_ptr_factory_.GetWeakPtr()));
+     }
+     connection()->Flush();
++  } else if (auto* extension = connection()->qt_surface_extension();
++             extension && IsSurfaceConfigured() &&
++             base::nix::TakeXdgActivationToken()) {
++    // Only with a token, as somebody asked for this window then. Sailfish's
++    // compositor would do it for every website in the background too.
++    if (!qt_extended_surface_) {
++      qt_extended_surface_ = extension->Extend(this);
++    }
++    qt_extended_surface_->Raise();
++    connection()->Flush();
+   }
+   WaylandWindow::Activate();
+ }
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+index 580fe44..d49ba7e 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+@@ -35,6 +35,7 @@ enum class TooltipTrigger;
+ namespace ui {
+ 
+ class OrgKdeKwinAppmenu;
++class QtExtendedSurface;
+ class XdgToplevel;
+ 
+ class WaylandToplevelWindow : public WaylandWindow,
+@@ -344,6 +345,7 @@ class WaylandToplevelWindow : public WaylandWindow,
+ 
+   // Global application menu integration.
+   std::unique_ptr<OrgKdeKwinAppmenu> appmenu_;
++  std::unique_ptr<QtExtendedSurface> qt_extended_surface_;
+   std::string appmenu_service_name_;
+   std::string appmenu_object_path_;
+ 

@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sat, 12 Dec 2026 17:53:42 +0200
+Subject: [PATCH] phone: the shield in the address
+
+
+diff --git a/chrome/browser/ui/views/location_bar/BUILD.gn b/chrome/browser/ui/views/location_bar/BUILD.gn
+index 8a772f0..ab03389 100644
+--- a/chrome/browser/ui/views/location_bar/BUILD.gn
++++ b/chrome/browser/ui/views/location_bar/BUILD.gn
+@@ -146,6 +146,7 @@ source_set("impl") {
+       "//chrome/browser/ui/omnibox",
+       "//chrome/browser/ui/passwords",
+       "//chrome/browser/ui/phone:phone_ui",
++      "//chrome/browser/ui/views/phone:phone_shield_button",
+       "//chrome/browser/ui/record_replay",
+       "//chrome/browser/ui/search",
+       "//chrome/browser/ui/tabs:tabs_public",
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+index 925e52a..470adc1 100644
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -92,6 +92,7 @@
+ #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/permission_chip_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_view.h"
++#include "chrome/browser/ui/views/phone/phone_shield_button.h"
+ #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/ui/views/user_education/browser_help_bubble.h"
+@@ -565,7 +566,8 @@ void LocationBarView::Init() {
+           page_action_items, page_actions::PageActionPropertiesProvider(),
+           page_action_params));
+   page_action_container_->SetVisible(
+-      !base::FeatureList::IsEnabled(features::kHeliumHidePageActions));
++      !base::FeatureList::IsEnabled(features::kHeliumHidePageActions) &&
++      !phone_ui::IsEnabled());
+   if (base::FeatureList::IsEnabled(
+           omnibox::kComposeboxPersistentAimButtonOmnibox)) {
+     if (auto* ai_mode_page_action_view =
+@@ -583,6 +585,11 @@ void LocationBarView::Init() {
+   clear_all_button_ = AddChildView(std::move(clear_all_button));
+   RefreshClearAllButtonIcon();
+ 
++  if (phone_ui::IsEnabled() && browser_) {
++    phone_shield_button_ =
++        AddChildView(std::make_unique<PhoneShieldButton>(browser_));
++  }
++
+   auto ai_mode_hint_label = std::make_unique<views::Label>(
+       std::u16string(), CONTEXT_OMNIBOX_PRIMARY, views::style::STYLE_PRIMARY);
+   ai_mode_hint_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+@@ -1020,6 +1027,10 @@ void LocationBarView::Layout(PassKey) {
+                   LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
+             : trailing_decorations_edge_padding);
+   }
++  if (phone_shield_button_) {
++    add_trailing_decoration(phone_shield_button_, /*intra_item_padding=*/0,
++                            /*edge_padding=*/0);
++  }
+   add_trailing_decoration(ai_mode_hint_label_, /*intra_item_padding=*/0,
+                           /*edge_padding=*/trailing_decorations_edge_padding);
+   for (ContentSettingImageView* view :
+@@ -2346,6 +2357,11 @@ void LocationBarView::OnChangedImpl(bool suppress_animations) {
+       GetOmniboxController()->edit_model()->user_input_in_progress() &&
+       !omnibox_view_->GetText().empty() &&
+       IsVirtualKeyboardVisible(GetWidget()));
++  if (phone_shield_button_) {
++    phone_shield_button_->Update(
++        GetWebContents(),
++        GetOmniboxController()->edit_model()->user_input_in_progress());
++  }
+ 
+   InvalidateLayout();
+   SchedulePaint();
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.h b/chrome/browser/ui/views/location_bar/location_bar_view.h
+index 35c8092..ecf29a2 100644
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.h
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.h
+@@ -66,6 +66,7 @@ class OmniboxPopupUI;
+ class OmniboxPopupView;
+ class OmniboxViewViews;
+ class PermissionDashboardView;
++class PhoneShieldButton;
+ class Profile;
+ class SelectedKeywordView;
+ class PrefChangeRegistrar;
+@@ -643,6 +644,9 @@ class LocationBarView
+   // user to clear all text.
+   raw_ptr<views::ImageButton> clear_all_button_ = nullptr;
+ 
++  // Null without --phone-ui.
++  raw_ptr<PhoneShieldButton> phone_shield_button_ = nullptr;
++
+   // A label to show the AI Mode hint text.
+   raw_ptr<views::Label> ai_mode_hint_label_ = nullptr;
+ 
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index 48a4099..558c25f 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -81,6 +81,28 @@ source_set("phone_sheet") {
+   ]
+ }
+ 
++source_set("phone_shield_button") {
++  sources = [
++    "phone_shield_button.cc",
++    "phone_shield_button.h",
++  ]
++  public_deps = [
++    "//ui/base/metadata",
++    "//ui/views",
++  ]
++  deps = [
++    ":phone_sheet",
++    "//base",
++    "//chrome/browser/ui/color:color_headers",
++    "//chrome/browser/ui/phone:phone_ui",
++    "//components/vector_icons",
++    "//content/public/browser",
++    "//ui/color",
++    "//ui/gfx/geometry",
++    "//url",
++  ]
++}
++
+ source_set("phone_bar_slide") {
+   sources = [
+     "phone_bar_slide.cc",
+diff --git a/chrome/browser/ui/views/phone/phone_shield_button.cc b/chrome/browser/ui/views/phone/phone_shield_button.cc
+new file mode 100644
+index 0000000..85b9b04
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_shield_button.cc
+@@ -0,0 +1,58 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/phone/phone_shield_button.h"
++
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/phone/phone_ui.h"
++#include "chrome/browser/ui/views/phone/phone_blocker.h"
++#include "chrome/browser/ui/views/phone/phone_sheet.h"
++#include "components/vector_icons/vector_icons.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/color/color_id.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/border.h"
++#include "ui/views/controls/button/image_button_factory.h"
++#include "url/gurl.h"
++
++namespace {
++constexpr int kIconSize = 20;
++}
++
++PhoneShieldButton::PhoneShieldButton(BrowserWindowInterface* browser)
++    : ImageButton(base::BindRepeating(
++          [](BrowserWindowInterface* browser) {
++            PhoneSheet::From(browser)->Show("shield");
++          },
++          base::Unretained(browser))) {
++  views::ConfigureVectorImageButton(this);
++  SetBorder(views::CreateEmptyBorder(
++      gfx::Insets::VH(0, (phone_ui::kButtonWidth - kIconSize) / 2)));
++  GetViewAccessibility().SetName(u"Ad Blocker");
++  SetVisible(false);
++}
++
++void PhoneShieldButton::Update(content::WebContents* contents, bool typing) {
++  const bool visible = contents && !typing &&
++                       contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS();
++  SetVisible(visible);
++  if (!visible) {
++    return;
++  }
++  if (GetPhoneBlockerState(contents).on) {
++    views::SetImageFromVectorIconWithColor(
++        this, vector_icons::kShieldCheckIcon, kIconSize,
++        {ui::kColorAlertLowSeverity, ui::kColorAlertLowSeverity});
++  } else {
++    views::SetImageFromVectorIconWithColor(
++        this, vector_icons::kShieldCrossIcon, kIconSize,
++        {kColorOmniboxTextDimmed, kColorOmniboxTextDimmed});
++  }
++}
++
++BEGIN_METADATA(PhoneShieldButton)
++END_METADATA
+diff --git a/chrome/browser/ui/views/phone/phone_shield_button.h b/chrome/browser/ui/views/phone/phone_shield_button.h
+new file mode 100644
+index 0000000..2411e7b
+--- /dev/null
++++ b/chrome/browser/ui/views/phone/phone_shield_button.h
+@@ -0,0 +1,33 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SHIELD_BUTTON_H_
++#define CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SHIELD_BUTTON_H_
++
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/controls/button/image_button.h"
++
++class BrowserWindowInterface;
++
++namespace content {
++class WebContents;
++}
++
++// The shield at the end of the address: whether ads are blocked on this
++// website. Opens the sheet with the count and the switch.
++class PhoneShieldButton : public views::ImageButton {
++  METADATA_HEADER(PhoneShieldButton, views::ImageButton)
++
++ public:
++  explicit PhoneShieldButton(BrowserWindowInterface* browser);
++
++  // For the website in `contents`. Hidden while an address is typed.
++  //
++  // ponytail: called when the address bar is updated, which includes the start
++  // and the end of loading, but not when the blocker alone changes its state;
++  // observe ExtensionActionDispatcher if that is ever seen to be late.
++  void Update(content::WebContents* contents, bool typing);
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PHONE_PHONE_SHIELD_BUTTON_H_

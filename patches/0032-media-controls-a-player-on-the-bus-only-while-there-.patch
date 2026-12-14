@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Sun, 13 Dec 2026 17:35:40 +0200
+Subject: [PATCH] media controls: a player on the bus only while there is
+ media, by the app's name
+
+
+diff --git a/components/system_media_controls/linux/system_media_controls_linux.cc b/components/system_media_controls/linux/system_media_controls_linux.cc
+index a4b772a..43d9787 100644
+--- a/components/system_media_controls/linux/system_media_controls_linux.cc
++++ b/components/system_media_controls/linux/system_media_controls_linux.cc
+@@ -151,7 +151,7 @@ std::string GetDesktopEntry() {
+ }  // namespace
+ 
+ const char kMprisAPIServiceNameFormatString[] =
+-    "org.mpris.MediaPlayer2.chromium.instance%i";
++    "org.mpris.MediaPlayer2.%s.instance%i";
+ const char kMprisAPIObjectPath[] = "/org/mpris/MediaPlayer2";
+ const char kMprisAPIInterfaceName[] = "org.mpris.MediaPlayer2";
+ const char kMprisAPIPlayerInterfaceName[] = "org.mpris.MediaPlayer2.Player";
+@@ -161,6 +161,7 @@ SystemMediaControlsLinux::SystemMediaControlsLinux(
+     const std::string& product_name)
+     : product_name_(product_name),
+       service_name_(base::StringPrintf(kMprisAPIServiceNameFormatString,
++                                       GetDesktopEntry().c_str(),
+                                        base::Process::Current().Pid())),
+       file_task_runner_(base::ThreadPool::CreateSequencedTaskRunner(
+           {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {}
+@@ -224,6 +225,9 @@ void SystemMediaControlsLinux::SetPlaybackStatus(PlaybackStatus value) {
+   properties_->SetProperty<"s">(kMprisAPIPlayerInterfaceName, "PlaybackStatus",
+                                 status());
+ 
++  has_media_ = value != PlaybackStatus::kStopped;
++  UpdateOwnership();
++
+   playing_ = (value == PlaybackStatus::kPlaying);
+   if (playing_ && position_.has_value()) {
+     StartPositionUpdateTimer();
+@@ -406,17 +410,33 @@ void SystemMediaControlsLinux::OnExported(const std::string& interface_name,
+ }
+ 
+ void SystemMediaControlsLinux::OnInitialized(bool success) {
+-  if (success) {
++  exported_ = success;
++  UpdateOwnership();
++}
++
++void SystemMediaControlsLinux::UpdateOwnership() {
++  const bool owns_name = exported_ && has_media_;
++  if (owns_name == owns_name_) {
++    return;
++  }
++  owns_name_ = owns_name;
++  if (owns_name) {
+     bus_->RequestOwnership(
+         service_name_, dbus::Bus::ServiceOwnershipOptions::REQUIRE_PRIMARY,
+         base::BindRepeating(&SystemMediaControlsLinux::OnOwnership,
+-                            base::Unretained(this)));
++                            weak_factory_.GetWeakPtr()));
++  } else {
++    // After the request, which goes the same way.
++    bus_->GetDBusTaskRunner()->PostTask(
++        FROM_HERE,
++        base::BindOnce(base::IgnoreResult(&dbus::Bus::ReleaseOwnership), bus_,
++                       service_name_));
+   }
+ }
+ 
+ void SystemMediaControlsLinux::OnOwnership(const std::string& service_name,
+                                            bool success) {
+-  if (!success) {
++  if (!success || service_ready_) {
+     return;
+   }
+ 
+diff --git a/components/system_media_controls/linux/system_media_controls_linux.h b/components/system_media_controls/linux/system_media_controls_linux.h
+index df21e62..0f2a913 100644
+--- a/components/system_media_controls/linux/system_media_controls_linux.h
++++ b/components/system_media_controls/linux/system_media_controls_linux.h
+@@ -118,6 +118,10 @@ class COMPONENT_EXPORT(SYSTEM_MEDIA_CONTROLS) SystemMediaControlsLinux
+   void OnInitialized(bool success);
+   void OnOwnership(const std::string& service_name, bool success);
+ 
++  // The name is on the bus only while there is media: home screens show a
++  // player for each name.
++  void UpdateOwnership();
++
+   // org.mpris.MediaPlayer2.Player interface.
+   void Next(dbus::MethodCall* method_call,
+             dbus::ExportedObject::ResponseSender response_sender);
+@@ -181,6 +185,15 @@ class COMPONENT_EXPORT(SYSTEM_MEDIA_CONTROLS) SystemMediaControlsLinux
+   // True if we have started creating the DBus service.
+   bool started_ = false;
+ 
++  // True if the methods and properties are there for who finds the name.
++  bool exported_ = false;
++
++  // True if something plays or is paused.
++  bool has_media_ = false;
++
++  // True if the name was asked for and not given back.
++  bool owns_name_ = false;
++
+   // True if we have finished creating the DBus service and received ownership.
+   bool service_ready_ = false;
+ 
+diff --git a/components/system_media_controls/linux/system_media_controls_linux_unittest.cc b/components/system_media_controls/linux/system_media_controls_linux_unittest.cc
+index e951bba..5b30c8a 100644
+--- a/components/system_media_controls/linux/system_media_controls_linux_unittest.cc
++++ b/components/system_media_controls/linux/system_media_controls_linux_unittest.cc
+@@ -108,9 +108,10 @@ class SystemMediaControlsLinuxTest : public testing::Test,
+ 
+     dbus::MessageWriter writer(&method_call);
+ 
+-    if (is_seek_to)
++    if (is_seek_to) {
+       writer.AppendObjectPath(
+           dbus::ObjectPath("/org/chromium/MediaPlayer2/TrackList/TrackFooId"));
++    }
+ 
+     writer.AppendInt64(offset_or_position);
+ 
+@@ -198,6 +199,8 @@ class SystemMediaControlsLinuxTest : public testing::Test,
+     service_->SetBusForTesting(mock_bus_);
+     service_->AddObserver(this);
+     service_->StartService();
++    // Without media the name is not asked for.
++    service_->SetPlaybackStatus(SystemMediaControls::PlaybackStatus::kPaused);
+     service_wait_loop_->Run();
+   }
+ 
+@@ -236,24 +239,28 @@ class SystemMediaControlsLinuxTest : public testing::Test,
+                   const std::string& method_name,
+                   dbus::ExportedObject::MethodCallCallback exported_method,
+                   dbus::ExportedObject::OnExportedCallback callback) {
+-    if (interface_name == kMprisAPIPlayerInterfaceName)
++    if (interface_name == kMprisAPIPlayerInterfaceName) {
+       player_interface_exported_methods_[method_name] = exported_method;
+-    if (interface_name == DBUS_INTERFACE_PROPERTIES)
++    }
++    if (interface_name == DBUS_INTERFACE_PROPERTIES) {
+       properties_interface_exported_methods_[method_name] = exported_method;
++    }
+     std::move(callback).Run(interface_name, method_name, true);
+   }
+ 
+   void OnResponse(std::unique_ptr<dbus::Response> response) {
+     // A response of nullptr means an error has occurred.
+     EXPECT_NE(nullptr, response.get());
+-    if (response_wait_loop_)
++    if (response_wait_loop_) {
+       response_wait_loop_->Quit();
++    }
+   }
+ 
+   // SystemMediaControlsObserver implementation.
+   void OnServiceReady() override {
+-    if (service_wait_loop_)
++    if (service_wait_loop_) {
+       service_wait_loop_->Quit();
++    }
+   }
+ 
+   base::test::TaskEnvironment task_environment_;

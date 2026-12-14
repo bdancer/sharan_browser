@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Sharan Browser
+X-Sharan-Name=Browser
+Comment=Web Browser
+Icon=sharan-browser
+Exec=/usr/bin/invoker --type=generic --id=sharan-browser /usr/bin/sailjail -p sharan-browser.desktop /usr/bin/helium %U
+Categories=Network;WebBrowser;
+X-Sharan-Full-Screen=true
+X-Sharan-Replaces=sailfish-browser.desktop
+X-Sharan-Renamed-From=helium.desktop
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+
+[X-Sailjail]
+OrganizationName=io.bnblab.sharan
+ApplicationName=browser
+Permissions=Internet;Audio;Microphone;Downloads;Pictures;Videos
