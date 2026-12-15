@@ -11,7 +11,7 @@ Part of [Sharan](https://github.com/bdancer/sharan). Built on [Helium](https://g
 
 <br>
 
-<img src="docs/browser.png" width="880" alt="Six open tabs, the article about the carp with the address bar below it, and the shield that blocks ads">
+<img src="docs/browser.png" width="880" alt="Six open tabs, the article about the carp with the address bar below it, and a video playing on YouTube">
 
 <sub>Pictures from the phone. The articles are from Wikipedia. <i>Шаран</i>, the name of this browser, is Bulgarian for carp.</sub>
 
