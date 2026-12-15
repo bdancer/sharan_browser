@@ -1,0 +1,740 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Tue, 15 Dec 2026 20:20:04 +0200
+Subject: [PATCH] phone: the screen turns as the window does; the area around
+ the camera at every angle, with its setting (in progress)
+
+
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index e6b5026..5713e09 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -513,6 +513,7 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   (*s_allowlist)[::prefs::kPhoneSiteIdentity] = settings_api::PrefType::kString;
+   (*s_allowlist)[::prefs::kPhoneSiteIdentityCustom] =
+       settings_api::PrefType::kString;
++  (*s_allowlist)[::prefs::kPhoneCameraArea] = settings_api::PrefType::kString;
+ 
+   // Privacy Guide
+   (*s_allowlist)[::prefs::kPrivacyGuideViewed] =
+diff --git a/chrome/browser/resources/phone/settings.js b/chrome/browser/resources/phone/settings.js
+index 0497a61..4f5ef5c 100644
+--- a/chrome/browser/resources/phone/settings.js
++++ b/chrome/browser/resources/phone/settings.js
+@@ -91,6 +91,14 @@ async function main() {
+           to('/siteIdentity', 'device-desktop', 'Site Identity',
+              IDENTITIES.find(i => i.value === pref(IDENTITY))?.title ?? ''),
+           to('/downloads', 'download', 'Downloads')),
++      heading('Display'),
++      card(picker({
++        icon: 'camera',
++        title: 'Area Around Camera',
++        options: CAMERA_AREAS,
++        value: pref(CAMERA_AREA),
++        change: value => setPref(CAMERA_AREA, value),
++      })),
+       heading('This Browser'),
+       card(
+           to('/services', 'refresh', 'Helium Services'),
+@@ -921,6 +929,24 @@ async function services() {
+ // website (phone_site_identity.cc), this the default and the custom name.
+ 
+ const IDENTITY = 'phone.site_identity';
++const CAMERA_AREA = 'phone.camera_area';
++const CAMERA_AREAS = [
++  {
++    value: 'page',
++    title: 'Page Color',
++    about: 'The color of the website, which may draw there itself',
++  },
++  {
++    value: 'all',
++    title: 'All Pages',
++    about: 'Every website reaches around the camera',
++  },
++  {
++    value: 'empty',
++    title: 'Empty',
++    about: 'Nothing of a website, and black in full screen',
++  },
++];
+ const CUSTOM = 'phone.site_identity_custom';
+ const IDENTITIES = [
+   {value: 'phone', title: 'Phone (Android)', about: 'Chrome on Android'},
+diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
+index d9b0692..da87731 100644
+--- a/chrome/browser/ui/browser_ui_prefs.cc
++++ b/chrome/browser/ui/browser_ui_prefs.cc
+@@ -271,6 +271,7 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+     registry->RegisterIntegerPref(prefs::kHeliumSchemaVersion, 0);
+     registry->RegisterStringPref(prefs::kPhoneSiteIdentity, "phone");
+     registry->RegisterStringPref(prefs::kPhoneSiteIdentityCustom, "");
++    registry->RegisterStringPref(prefs::kPhoneCameraArea, "page");
+     registry->RegisterBooleanPref(prefs::kHeliumDisableSchemaAlerts, false);
+     registry->RegisterBooleanPref(prefs::kHeliumServicesEnabled, true);
+     registry->RegisterBooleanPref(prefs::kHeliumBangsEnabled, true);
+diff --git a/chrome/browser/ui/phone/BUILD.gn b/chrome/browser/ui/phone/BUILD.gn
+index caac8d5..37b9870 100644
+--- a/chrome/browser/ui/phone/BUILD.gn
++++ b/chrome/browser/ui/phone/BUILD.gn
+@@ -68,7 +68,10 @@ source_set("phone_page") {
+     ":phone_theme",
+     ":phone_ui",
+     "//chrome/browser:resources",
++    "//chrome/browser/profiles:profile",
++    "//chrome/common:constants",
+     "//chrome/common:non_code_constants",
++    "//components/prefs",
+     "//third_party/blink/public:blink_headers",
+     "//third_party/blink/public/mojom:mojom_platform",
+     "//ui/base",
+@@ -115,7 +118,10 @@ source_set("phone_ui") {
+     "phone_ui.cc",
+     "phone_ui.h",
+   ]
+-  public_deps = [ "//chrome/common/phone:switch" ]
++  public_deps = [
++    "//chrome/common/phone:switch",
++    "//ui/gfx/geometry",
++  ]
+   deps = [ "//base" ]
+ }
+ 
+diff --git a/chrome/browser/ui/phone/phone_page.cc b/chrome/browser/ui/phone/phone_page.cc
+index ab6c440..0884ed0 100644
+--- a/chrome/browser/ui/phone/phone_page.cc
++++ b/chrome/browser/ui/phone/phone_page.cc
+@@ -14,10 +14,13 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/phone/phone_theme.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/common/chrome_isolated_world_ids.h"
++#include "chrome/common/pref_names.h"
+ #include "chrome/grit/browser_resources.h"
++#include "components/prefs/pref_service.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+@@ -106,15 +109,41 @@ void PhonePage::UpdateSafeArea(content::WebContents* contents) {
+   }
+ }
+ 
++// static
++PhonePage::CameraArea PhonePage::GetCameraArea(
++    content::BrowserContext* context) {
++  const std::string& area =
++      Profile::FromBrowserContext(context)->GetPrefs()->GetString(
++          prefs::kPhoneCameraArea);
++  return area == "all"     ? CameraArea::kAll
++         : area == "empty" ? CameraArea::kEmpty
++                           : CameraArea::kPage;
++}
++
++// static
++bool PhonePage::CoversNotch(content::WebContents* contents) {
++  switch (GetCameraArea(contents->GetBrowserContext())) {
++    case CameraArea::kAll:
++      return true;
++    case CameraArea::kEmpty:
++      return false;
++    case CameraArea::kPage:
++      return GetTop(contents).covers_notch;
++  }
++}
++
+ void PhonePage::SendSafeArea() {
+-  const int safe_area = top_.covers_notch ? phone_ui::NotchBottom() : 0;
++  content::WebContents* const contents =
++      content::WebContents::FromRenderFrameHost(&render_frame_host());
++  const gfx::Insets safe_area =
++      CoversNotch(contents) ? phone_ui::NotchInsets() : gfx::Insets();
+   if (safe_area == safe_area_) {
+     return;
+   }
+   safe_area_ = safe_area;
+   mojo::AssociatedRemote<blink::mojom::DisplayCutoutClient> client;
+   render_frame_host().GetRemoteAssociatedInterfaces()->GetInterface(&client);
+-  client->SetSafeArea(gfx::Insets::TLBR(safe_area, 0, 0, 0));
++  client->SetSafeArea(safe_area);
+ }
+ 
+ void PhonePage::TopChanged(chrome::mojom::PhonePageTopPtr top) {
+diff --git a/chrome/browser/ui/phone/phone_page.h b/chrome/browser/ui/phone/phone_page.h
+index 618a39c..5e51bfc 100644
+--- a/chrome/browser/ui/phone/phone_page.h
++++ b/chrome/browser/ui/phone/phone_page.h
+@@ -11,8 +11,10 @@
+ #include "content/public/browser/document_user_data.h"
+ #include "mojo/public/cpp/bindings/associated_receiver.h"
+ #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
++#include "ui/gfx/geometry/insets.h"
+ 
+ namespace content {
++class BrowserContext;
+ class RenderFrameHost;
+ class WebContents;
+ }  // namespace content
+@@ -35,6 +37,13 @@ class PhonePage : public content::DocumentUserData<PhonePage>,
+   // Tells that document how far the notch reaches into it, if it has changed.
+   static void UpdateSafeArea(content::WebContents* contents);
+ 
++  // The setting prefs::kPhoneCameraArea.
++  enum class CameraArea { kPage, kAll, kEmpty };
++  static CameraArea GetCameraArea(content::BrowserContext* context);
++  // Whether the website in `contents` lies beside the notch, out of full
++  // screen.
++  static bool CoversNotch(content::WebContents* contents);
++
+   // `callback` runs when the top of the document that is shown has changed.
+   static base::CallbackListSubscription AddCallback(
+       base::RepeatingCallback<void(content::WebContents*)> callback);
+@@ -50,7 +59,7 @@ class PhonePage : public content::DocumentUserData<PhonePage>,
+ 
+   chrome::mojom::PhonePageTop top_;
+   // What the document was told last.
+-  int safe_area_ = 0;
++  gfx::Insets safe_area_;
+   mojo::AssociatedReceiver<chrome::mojom::PhonePage> receiver_{this};
+ 
+   DOCUMENT_USER_DATA_KEY_DECL();
+diff --git a/chrome/browser/ui/phone/phone_ui.cc b/chrome/browser/ui/phone/phone_ui.cc
+index a12d3a7..29024f0 100644
+--- a/chrome/browser/ui/phone/phone_ui.cc
++++ b/chrome/browser/ui/phone/phone_ui.cc
+@@ -21,6 +21,7 @@ bool CoversScreen() {
+ }
+ 
+ bool g_is_wide = false;
++int g_rotation = 0;
+ 
+ }  // namespace
+ 
+@@ -40,14 +41,35 @@ bool IsBarAtBottom() {
+   return IsEnabled() && !IsBarAtTop();
+ }
+ 
++gfx::Insets NotchInsets() {
++  if (!CoversScreen()) {
++    return gfx::Insets();
++  }
++  // ponytail: upside down the notch is taken as at the top, as it was before.
++  if (!g_is_wide) {
++    return gfx::Insets::TLBR(kNotchHeight, 0, 0, 0);
++  }
++  if (g_rotation == 90) {
++    return gfx::Insets::TLBR(0, kNotchHeight, 0, 0);
++  }
++  if (g_rotation == 270) {
++    return gfx::Insets::TLBR(0, 0, 0, kNotchHeight);
++  }
++  return gfx::Insets();
++}
++
+ int NotchBottom() {
+-  return CoversScreen() && !g_is_wide ? kNotchHeight : 0;
++  return NotchInsets().top();
+ }
+ 
+ void SetWindowSize(const gfx::Size& size) {
+   g_is_wide = size.width() > size.height();
+ }
+ 
++void SetRotation(int degrees) {
++  g_rotation = degrees;
++}
++
+ int BarHeight() {
+   return (IsBarAtTop() ? SafeTop() : kBarPadding) + kPillHeight + kBarPadding;
+ }
+diff --git a/chrome/browser/ui/phone/phone_ui.h b/chrome/browser/ui/phone/phone_ui.h
+index 5c6288e..92455fb 100644
+--- a/chrome/browser/ui/phone/phone_ui.h
++++ b/chrome/browser/ui/phone/phone_ui.h
+@@ -6,6 +6,7 @@
+ #define CHROME_BROWSER_UI_PHONE_PHONE_UI_H_
+ 
+ #include "chrome/common/phone/phone_switch.h"
++#include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/size.h"
+ 
+ // The one switch of the phone interface and its measurements. Without
+@@ -44,11 +45,17 @@ bool IsBarAtTop();
+ // False without --phone-ui.
+ bool IsBarAtBottom();
+ 
+-// The lower edge of the notch in the window: 0 if the window starts below it,
+-// which one that the home screen has turned always does.
++// Where the notch is in a window that reaches beside it: at the top of a tall
++// window, at the left or right edge of a wide one, by how the home screen
++// turned it. Empty if the window starts beside it.
++gfx::Insets NotchInsets();
++// The lower edge of the notch in the window: 0 if it is not at the top.
+ int NotchBottom();
+ // All windows have the same size.
+ void SetWindowSize(const gfx::Size& size);
++// How far the screen is turned, as display::Display::Rotation says it: by 90
++// degrees the notch is at the left of a wide window.
++void SetRotation(int degrees);
+ 
+ // The first row in which our own interface may draw.
+ inline int SafeTop() {
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index a3c6da7..3abc9e0 100644
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -3045,11 +3045,14 @@ source_set("browser_view_phone_layout_impl") {
+     ":shadow_overlay_view",
+     ":vertical_tab_strip_background_blur_backdrop",
+     ":vertical_tab_strip_region_view",
++    "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/views/bookmarks",
++    "//chrome/browser/ui/views/phone:phone_bar_slide",
+     "//chrome/browser/ui/views/infobars",
+     "//chrome/browser/ui/views/side_panel",
+     "//chrome/browser/ui/views/tabs/organizer",
++    "//ui/display",
+     "//ui/gfx/geometry",
+     "//ui/views",
+   ]
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+index c4d8efa..5a39311 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+@@ -7,18 +7,23 @@
+ #include <algorithm>
+ #include <utility>
+ 
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/shadow_overlay_view.h"
+ #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/frame/vertical_tab_strip_background_blur_backdrop.h"
+ #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
++#include "chrome/browser/ui/views/phone/phone_bar_slide.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel_animation_content_view.h"
+ #include "chrome/browser/ui/views/tabs/organizer/organizer_tray_view.h"
++#include "ui/display/screen.h"
+ #include "ui/gfx/geometry/insets.h"
++#include "ui/views/widget/widget.h"
+ 
+ BrowserViewPhoneLayoutImpl::BrowserViewPhoneLayoutImpl(
+     std::unique_ptr<BrowserViewLayoutDelegate> delegate,
+@@ -41,6 +46,21 @@ BrowserViewPhoneLayoutImpl::CalculateProposedLayout(
+   BrowserLayoutParams params = browser_params;
+   // What follows, here and elsewhere, depends on it.
+   phone_ui::SetWindowSize(params.visual_client_area.size());
++  if (const views::Widget* const widget = views().browser_view->GetWidget()) {
++    phone_ui::SetRotation(display::Screen::Get()
++                              ->GetDisplayNearestView(widget->GetNativeView())
++                              .RotationAsDegree());
++  }
++  // A notch at the side of the window: our own things keep away from it, and
++  // the website too, unless it lies beside it.
++  gfx::Insets notch = phone_ui::NotchInsets();
++  notch.set_top(0);
++  const gfx::Insets side = notch;
++  const PhoneBarSlide* const slide = PhoneBarSlide::From(
++      views::AsViewClass<BrowserView>(views().browser_view)->browser());
++  if (slide && slide->CoversNotch()) {
++    notch = gfx::Insets();
++  }
+ 
+   if (views().window_scrim) {
+     layout.AddChild(views().window_scrim, params.visual_client_area);
+@@ -50,6 +70,7 @@ BrowserViewPhoneLayoutImpl::CalculateProposedLayout(
+     layout.AddChild(views().main_background_region, params.visual_client_area,
+                     true);
+   }
++  params.Inset(side);
+ 
+   // The website gets everything, beside the notch too: PhoneBarSlide keeps its
+   // top below the notch. An infobar has to be below it as well.
+@@ -85,6 +106,7 @@ BrowserViewPhoneLayoutImpl::CalculateProposedLayout(
+   }
+ 
+   gfx::Rect contents = params.visual_client_area;
++  contents.Inset(-notch);
+   contents.set_height(std::max(contents.height(), 1));
+   layout.AddChild(views().multi_contents_view, contents);
+ 
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index 521489b..258eea7e 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -152,13 +152,17 @@ source_set("phone_bar_slide") {
+     "//chrome/browser/ui/tabs:tab_strip_model_observer",
+     "//chrome/browser/ui/views/frame:top_controls_slide_controller",
+     "//content/public/browser",
++    "//components/prefs",
+     "//ui/base/unowned_user_data",
+     "//ui/compositor",
++    "//ui/display",
+     "//ui/views",
+   ]
+   deps = [
+     ":phone_sheet",
+     "//cc",
++    "//chrome/browser/profiles:profile",
++    "//chrome/common:constants",
+     "//chrome/browser/ui:browser_window_header",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/phone:phone_page",
+diff --git a/chrome/browser/ui/views/phone/phone_bar_slide.cc b/chrome/browser/ui/views/phone/phone_bar_slide.cc
+index 993152f..70da07e9 100644
+--- a/chrome/browser/ui/views/phone/phone_bar_slide.cc
++++ b/chrome/browser/ui/views/phone/phone_bar_slide.cc
+@@ -12,6 +12,7 @@
+ #include "base/trace_event/trace_event.h"
+ #include "cc/input/browser_controls_offset_tag_modifications.h"
+ #include "cc/input/browser_controls_state.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/phone/phone_page.h"
+@@ -22,12 +23,14 @@
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/phone/phone_sheet.h"
++#include "chrome/common/pref_names.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/aura/window.h"
+ #include "ui/aura/window_tree_host.h"
+ #include "ui/compositor/layer.h"
++#include "ui/display/display.h"
+ #include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect_conversions.h"
+@@ -69,6 +72,11 @@ PhoneBarSlide::PhoneBarSlide(BrowserView* browser_view)
+       base::IgnoreArgs<BrowserWindowInterface*>(base::BindRepeating(
+           &PhoneBarSlide::UpdateTop, base::Unretained(this))));
+ 
++  camera_area_.Init(browser_view_->browser()->GetProfile()->GetPrefs());
++  camera_area_.Add(prefs::kPhoneCameraArea,
++                   base::BindRepeating(&PhoneBarSlide::OnNotchChanged,
++                                       base::Unretained(this)));
++
+   TabStripModel* const tabs = browser_view_->browser()->GetTabStripModel();
+   tabs->AddObserver(this);
+   Observe(tabs->GetActiveWebContents());
+@@ -87,20 +95,50 @@ int PhoneBarSlide::GetBarHeight() const {
+ 
+ int PhoneBarSlide::GetStripHeight() const {
+   // Below an infobar, the website does not reach the notch.
+-  if (browser_view_->IsFullscreen() ||
+-      browser_view_->multi_contents_view()->y() > 0 ||
+-      (web_contents() && PhonePage::GetTop(web_contents()).covers_notch)) {
++  if (browser_view_->multi_contents_view()->y() > 0 || CoversNotch()) {
+     return 0;
+   }
+   return ToPixels(phone_ui::NotchBottom());
+ }
+ 
+ int PhoneBarSlide::GetMinStripHeight() const {
+-  return web_contents() && PhonePage::GetTop(web_contents()).is_fixed
++  // In full screen nothing scrolls it away.
++  return browser_view_->IsFullscreen() ||
++                 (web_contents() && PhonePage::GetTop(web_contents()).is_fixed)
+              ? GetStripHeight()
+              : 0;
+ }
+ 
++bool PhoneBarSlide::CoversNotch() const {
++  if (!web_contents()) {
++    return false;
++  }
++  if (browser_view_->IsFullscreen()) {
++    return PhonePage::GetCameraArea(web_contents()->GetBrowserContext()) !=
++           PhonePage::CameraArea::kEmpty;
++  }
++  return PhonePage::CoversNotch(web_contents());
++}
++
++void PhoneBarSlide::OnNotchChanged() {
++  if (web_contents()) {
++    PhonePage::UpdateSafeArea(web_contents());
++  }
++  // The website beside a notch at the side is laid out anew.
++  browser_view_->InvalidateLayout();
++  LayOutWebsite();
++  MoveWebsite();
++  UpdateTop();
++}
++
++void PhoneBarSlide::OnDisplayMetricsChanged(const display::Display& display,
++                                            uint32_t changed_metrics) {
++  if (changed_metrics & DISPLAY_METRIC_ROTATION) {
++    phone_ui::SetRotation(display.RotationAsDegree());
++    OnNotchChanged();
++  }
++}
++
+ void PhoneBarSlide::SetBarShownRatio(content::WebContents* contents,
+                                      float ratio) {
+   if (contents != web_contents() || ratio == shown_ratio_) {
+@@ -274,6 +312,15 @@ void PhoneBarSlide::MoveWebsite() {
+   const gfx::SizeF size(window->bounds().width(), height / scale);
+   strip_.SetBounds(
+       gfx::ToEnclosingRect(gfx::RectF(gfx::PointF(0, -size.height()), size)));
++  // The layout leaves the website that much room beside a notch at the side.
++  const gfx::Insets notch = phone_ui::NotchInsets();
++  const int side = CoversNotch() ? 0 : notch.left() + notch.right();
++  if (side_.parent() != window->layer()) {
++    window->layer()->Add(&side_);
++  }
++  side_.SetVisible(side > 0);
++  side_.SetBounds(gfx::Rect(notch.left() ? -side : window->bounds().width(), 0,
++                            side, window->bounds().height()));
+   if (transform != window->transform()) {
+     window->SetTransform(transform);
+   }
+@@ -316,12 +363,18 @@ void PhoneBarSlide::OnPageTopChanged(content::WebContents* contents) {
+     // A new page would get it too, and slide in.
+     animates_strip_ = false;
+   }
++  if (phone_ui::NotchInsets().top() == 0) {
++    // Beside a notch at the side the website is laid out.
++    browser_view_->InvalidateLayout();
++    MoveWebsite();
++  }
+   UpdateTop();
+ }
+ 
+ void PhoneBarSlide::UpdateTop() {
+   const SkColor header = GetHeaderColor();
+-  strip_.SetColor(SkColor4f::FromColor(header));
++  strip_.SetColor(SkColor4f::FromColor(GetNotchColor()));
++  side_.SetColor(SkColor4f::FromColor(GetNotchColor()));
+ 
+   // Some compositors never say that a window is active.
+   if (!browser_view_->GetWidget()->IsActive() &&
+@@ -348,6 +401,18 @@ void PhoneBarSlide::UpdateTop() {
+   PublishTopIsLight(!color_utils::IsDark(top));
+ }
+ 
++SkColor PhoneBarSlide::GetNotchColor() const {
++  if (browser_view_->IsFullscreen()) {
++    return SK_ColorBLACK;
++  }
++  if (web_contents() &&
++      PhonePage::GetCameraArea(web_contents()->GetBrowserContext()) ==
++          PhonePage::CameraArea::kEmpty) {
++    return GetPhoneColors(browser_view_->GetIncognito()).bar;
++  }
++  return GetHeaderColor();
++}
++
+ SkColor PhoneBarSlide::GetPageColor() const {
+   return GetPhoneColors(browser_view_->GetIncognito()).page;
+ }
+@@ -356,16 +421,16 @@ SkColor PhoneBarSlide::GetHeaderColor() const {
+   if (!web_contents()) {
+     return GetPageColor();
+   }
+-  const std::optional<uint32_t> color = PhonePage::GetTop(web_contents()).color;
+-  if (color) {
+-    return SkColorSetA(*color, SK_AlphaOPAQUE);
+-  }
++  // What the website says is its color comes first, as on other phones.
+   // Chromium's pages for errors say white, and have the phone's colors.
+   const SkColor said =
+       web_contents()->GetPrimaryMainFrame()->IsErrorDocument()
+           ? SK_ColorTRANSPARENT
+           : web_contents()->GetThemeColor().value_or(SK_ColorTRANSPARENT);
+-  return SkColorGetA(said) == SK_AlphaOPAQUE
+-             ? said
+-             : web_contents()->GetBackgroundColor().value_or(GetPageColor());
++  if (SkColorGetA(said) == SK_AlphaOPAQUE) {
++    return said;
++  }
++  const std::optional<uint32_t> color = PhonePage::GetTop(web_contents()).color;
++  return color ? SkColorSetA(*color, SK_AlphaOPAQUE)
++               : web_contents()->GetBackgroundColor().value_or(GetPageColor());
+ }
+diff --git a/chrome/browser/ui/views/phone/phone_bar_slide.h b/chrome/browser/ui/views/phone/phone_bar_slide.h
+index 1a49c44..986cc53 100644
+--- a/chrome/browser/ui/views/phone/phone_bar_slide.h
++++ b/chrome/browser/ui/views/phone/phone_bar_slide.h
+@@ -13,10 +13,12 @@
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "chrome/browser/ui/views/frame/top_controls_slide_controller.h"
++#include "components/prefs/pref_change_registrar.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ #include "ui/compositor/layer_solid_color.h"
++#include "ui/display/display_observer.h"
+ #include "ui/views/widget/widget.h"
+ #include "ui/views/widget/widget_observer.h"
+ 
+@@ -43,6 +45,7 @@ class BrowserWindowInterface;
+ class PhoneBarSlide : public TopControlsSlideController,
+                       public TabStripModelObserver,
+                       public views::WidgetObserver,
++                      public display::DisplayObserver,
+                       public content::WebContentsObserver {
+  public:
+   DECLARE_USER_DATA(PhoneBarSlide);
+@@ -59,6 +62,9 @@ class PhoneBarSlide : public TopControlsSlideController,
+   int GetStripHeight() const;
+   int GetMinStripHeight() const;
+   bool AnimatesStrip() const { return animates_strip_; }
++  // Whether the website lies beside the notch now: also in full screen,
++  // unless the setting says that nothing does.
++  bool CoversNotch() const;
+ 
+   void SetBarShownRatio(content::WebContents* contents, float ratio);
+ 
+@@ -86,6 +92,10 @@ class PhoneBarSlide : public TopControlsSlideController,
+   void OnWidgetBoundsChanged(views::Widget* widget,
+                              const gfx::Rect& new_bounds) override;
+ 
++  // display::DisplayObserver:
++  void OnDisplayMetricsChanged(const display::Display& display,
++                               uint32_t changed_metrics) override;
++
+   // content::WebContentsObserver:
+   void DidFinishNavigation(content::NavigationHandle* handle) override;
+   void PrimaryMainFrameRenderProcessGone(
+@@ -111,6 +121,11 @@ class PhoneBarSlide : public TopControlsSlideController,
+   void UpdateTop();
+   SkColor GetPageColor() const;
+   SkColor GetHeaderColor() const;
++  // Of the strip and the side beside the notch.
++  SkColor GetNotchColor() const;
++  // The setting, the screen or the website has changed what is beside the
++  // notch.
++  void OnNotchChanged();
+ 
+   const raw_ptr<BrowserView> browser_view_;
+   float shown_ratio_ = 1.f;
+@@ -125,6 +140,11 @@ class PhoneBarSlide : public TopControlsSlideController,
+   bool animates_strip_ = false;
+   // Above the website, in its layer.
+   ui::LayerSolidColor strip_;
++  // Beside the website, when the notch is at the side of the window.
++  ui::LayerSolidColor side_;
++
++  PrefChangeRegistrar camera_area_;
++  display::ScopedDisplayObserver display_observer_{this};
+ 
+   base::CallbackListSubscription page_top_subscription_;
+   base::CallbackListSubscription active_subscription_;
+diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
+index c32e62e..0f694a3 100644
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -1324,6 +1324,10 @@ inline constexpr char kStaticStorageQuotaEnabled[] =
+ inline constexpr char kPhoneSiteIdentity[] = "phone.site_identity";
+ // The user agent of "custom".
+ inline constexpr char kPhoneSiteIdentityCustom[] = "phone.site_identity_custom";
++// What is beside the camera on the phone: "page" (the website's color, or the
++// website itself if it asks), "all" (every website, as if it asked) or "empty"
++// (the bar's color, black in full screen). See PhonePage::GetCameraArea().
++inline constexpr char kPhoneCameraArea[] = "phone.camera_area";
+ 
+ // *************** LOCAL STATE ***************
+ // These are attached to the machine/installation
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+index 53b9f18..db4efd2 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -3501,6 +3501,14 @@ void RenderWidgetHostViewAura::InternalSetBounds(const gfx::Rect& rect) {
+     ComputeDisplayFeature();
+   }
+ 
++#if BUILDFLAG(IS_LINUX)
++  // On a phone the screen turns as the window does, see
++  // GetNewScreenInfosForUpdate().
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("phone-ui")) {
++    UpdateScreenInfo();
++  }
++#endif
++
+   // Even if not showing yet, we need to synchronize on size. As the renderer
+   // needs to begin layout. Waiting until we show to start layout leads to
+   // significant delays in embedding the first shown surface (500+ ms.)
+diff --git a/content/browser/renderer_host/render_widget_host_view_base.cc b/content/browser/renderer_host/render_widget_host_view_base.cc
+index bf83513..f76d269 100644
+--- a/content/browser/renderer_host/render_widget_host_view_base.cc
++++ b/content/browser/renderer_host/render_widget_host_view_base.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/auto_reset.h"
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/lazy_instance.h"
+@@ -59,6 +60,10 @@
+ #include "ui/gfx/geometry/size_conversions.h"
+ #include "ui/gfx/geometry/size_f.h"
+ 
++#if BUILDFLAG(IS_LINUX)
++#include "ui/aura/window.h"
++#endif
++
+ #if BUILDFLAG(IS_OZONE)
+ #include "ui/ozone/public/ozone_platform.h"
+ #endif
+@@ -1038,6 +1043,31 @@ display::ScreenInfos RenderWidgetHostViewBase::GetNewScreenInfosForUpdate() {
+   // display.
+   screen_infos.system_cursor_size = system_cursor_size_;
+ 
++#if BUILDFLAG(IS_LINUX)
++  // A phone (--phone-ui) turns the window with the phone, and its compositor
++  // may still call the screen upright, or turned while the window is not yet.
++  // A website sees the screen turned as its window is.
++  const aura::Window* const root =
++      GetNativeView() ? GetNativeView()->GetRootWindow() : nullptr;
++  const gfx::Rect view = root ? root->bounds() : gfx::Rect();
++  display::ScreenInfo& screen_info = screen_infos.mutable_current();
++  const bool wide = view.width() > view.height();
++  // A menu that a website opens is a window of its own, of any shape.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("phone-ui") &&
++      widget_type_ != WidgetType::kPopup && !view.IsEmpty() &&
++      wide != (screen_info.rect.width() > screen_info.rect.height())) {
++    screen_info.rect = gfx::Rect(
++        gfx::Size(screen_info.rect.height(), screen_info.rect.width()));
++    screen_info.available_rect =
++        gfx::Rect(gfx::Size(screen_info.available_rect.height(),
++                            screen_info.available_rect.width()));
++    screen_info.orientation_type =
++        wide ? display::mojom::ScreenOrientation::kLandscapePrimary
++             : display::mojom::ScreenOrientation::kPortraitPrimary;
++    screen_info.orientation_angle = wide ? 90 : 0;
++  }
++#endif
++
+   return screen_infos;
+ }
+ 
+diff --git a/ui/aura/window_tree_host.cc b/ui/aura/window_tree_host.cc
+index 8de57f4..d62b28b 100644
+--- a/ui/aura/window_tree_host.cc
++++ b/ui/aura/window_tree_host.cc
+@@ -675,6 +675,13 @@ void WindowTreeHost::OnDisplayMetricsChanged(const display::Display& display,
+       display.id() == GetDisplayId())
+     OnHostResizedInPixels(GetBoundsInPixels().size());
+ #endif
++
++  // A phone (--phone-ui) that is turned: the window hands over a picture, and
++  // with it the relay of the package tells the home screen how to turn it.
++  if (metrics & DisplayObserver::DISPLAY_METRIC_ROTATION && compositor_ &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("phone-ui")) {
++    compositor_->ScheduleFullRedraw();
++  }
+ }
+ 
+ void WindowTreeHost::OnDisplayColorSpacesChanged(

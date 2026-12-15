@@ -27,7 +27,7 @@ whitelist /usr/share/lipstick-jolla-home-qt5/windowwrappers
 # What the launcher uses, and dconf for the colors of the home screen.
 noblacklist ${PATH}/busybox
 noblacklist ${PATH}/dbus-send
-private-bin busybox,chmod,dbus-send,dconf,dirname,env,flock,grep,id,mkdir,readlink,rm,sh,sleep
+private-bin busybox,chmod,dbus-send,dconf,dirname,env,flock,grep,id,mkdir,mv,readlink,rm,sh,sleep
 
 # Telephone numbers, mail addresses and downloaded files open in the phone's other apps.
 dbus-user.call org.sailfishos.fileservice=org.sailfishos.fileservice.openUrl@/

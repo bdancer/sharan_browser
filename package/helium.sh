@@ -70,7 +70,13 @@ rm -f "$SOCKET"
 rm -f "$DATA/profile/SingletonLock"
 # The log of the time before stays: it says when the home screen went away.
 [ -e "$DATA/relay.log" ] && mv -f "$DATA/relay.log" "$DATA/relay.old.log"
-(LD_LIBRARY_PATH=$HERE/lib PYTHONHOME=$HERE/python PYTHONPATH=$HERE/python/dist-packages \
+# A home screen that gives the whole screen turns the window itself and says how in dconf, and the relay tells the
+# browser. Lipstick turns windows by itself only with a hidden setting on; otherwise the relay tells it how the
+# picture is turned.
+TOURNE= TOUR=
+[ "$UI" = --phone-ui=full ] && TOURNE=1 TOUR=1
+[ "$(dconf read /desktop/lipstick-jolla-home/xdg_window_rotation 2>/dev/null)" = true ] && TOURNE=1
+(WL_RELAIS_LIPSTICK_TOURNE=$TOURNE WL_RELAIS_TOUR_DCONF=$TOUR LD_LIBRARY_PATH=$HERE/lib PYTHONHOME=$HERE/python PYTHONPATH=$HERE/python/dist-packages \
     GI_TYPELIB_PATH=$HERE/python/girepository-1.0 \
     exec -a "$NAME" "$HERE/python/bin/python3" "$HERE/relay/wl-relais.py" "$SOCKET" /run/display/wayland-0 \
     > "$DATA/relay.log" 2>&1 < /dev/null 9>&-) &

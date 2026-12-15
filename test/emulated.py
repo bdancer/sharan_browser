@@ -93,6 +93,8 @@ class Pages(BaseHTTPRequestHandler):
                     </script>"""
                 + rest
             )
+        if "wide" in self.path:  # wider than a phone, as a website for a desktop is
+            rest = '<div style="width:1100px;height:60px;background:#c22"></div>' + rest
         if "marks" in self.path:  # both edges, the middle and the top
             rest = """<style>body{margin:0}i{position:fixed;top:0;bottom:0;width:8px;background:#0cc}</style>
                     <i style="left:0"></i><i style="right:0;background:#cc0"></i><i style="left:calc(50% - 4px);background:#c0c"></i>

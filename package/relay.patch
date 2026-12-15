@@ -9,7 +9,58 @@
  import socket
  import struct
  import sys
-@@ -247,6 +249,7 @@
+@@ -62,6 +64,50 @@
+ 
+ 
+ PONT = None  # PontMaliit, when the Sailfish keyboard is reachable
++# How the home screen turned the window, as wl_output.transform; None when it is Lipstick's own output's.
++TOUR = 0 if os.environ.get("WL_RELAIS_TOUR_DCONF") else None
++
++
++def suivre_tour():
++    """Sharan's home screen and its look for Lipstick turn the window themselves and leave the screen upright. They
++    write the turn (clockwise, in degrees) to dconf: /sharan/turn. Lipstick calls the screen turned by 90 degrees
++    transform 270."""
++    import subprocess
++
++    def prendre(texte):
++        global TOUR
++        try:
++            tour = int(texte.strip()) // 90 % 4
++        except ValueError:
++            return
++        if (4 - tour) % 4 != TOUR:
++            TOUR = (4 - tour) % 4
++            journal("tour de la fenêtre :", tour * 90)
++            for session in list(SESSIONS):
++                session.tour_change()
++
++    # Without the libraries and the Python of the package: those are not dconf's.
++    env = {k: v for k, v in os.environ.items() if k not in ("LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH")}
++    lu = subprocess.run(["dconf", "read", "/sharan/turn"], capture_output=True, text=True, check=False, env=env)
++    prendre(lu.stdout or "0")
++
++    def mourir_avec_nous():
++        """The watch ends with the relay (PR_SET_PDEATHSIG)."""
++        try:
++            import ctypes
++
++            ctypes.CDLL(None).prctl(1, signal.SIGTERM)
++        except (ImportError, OSError, AttributeError):
++            pass
++
++    veille = subprocess.Popen(
++        ["dconf", "watch", "/sharan/turn"], stdout=subprocess.PIPE, text=True, env=env, preexec_fn=mourir_avec_nous
++    )
++    for ligne in veille.stdout:
++        if ligne.startswith(" "):  # the value, under the name of the key
++            prendre(ligne)
++
++
+ FAUX_NOM = 0x7F000001  # "name" of the simulated zwp_text_input_manager_v3 global
+ 
+ # Qt::Key -> evdev code, for the special keys sent by the keyboard
+@@ -247,6 +293,7 @@
          self.xdg_fenetres = set()
          self.surface_de_xdg = {}
          self.surfaces_fenetres = []
@@ -17,7 +68,7 @@
          self.verrou_client = threading.Lock()
          self.derniere_serie = 1000
          self.dernier_temps = 0
-@@ -263,6 +266,10 @@
+@@ -263,6 +310,13 @@
          self.fantomes = set()  # ids known to the client only (dummy callback on the Lipstick side)
          self.gestionnaires_saisie = set()
          self.saisies = {}  # zwp_text_input_v3 id -> SaisieTexte
@@ -25,16 +76,41 @@
 +        self.transformation = 0  # wl_output.transform: how the phone is held
 +        self.large = False  # the window is wider than high: Lipstick has turned it
 +        self.angle = 0  # what the keyboard was told
++        self.contenu = 0  # how the window's picture should be turned, as wl_output.transform
++        self.contenu_dit = {}  # window wl_surface -> what Lipstick was told of it
++        self.geometries_sorties = {}  # wl_output -> (its last wl_output.geometry, version)
          # Popups (menus, panels): Lipstick does not deliver touches to
          # them; we present them to it as plain subsurfaces and play the
          # xdg_popup role ourselves towards the client.
-@@ -603,10 +610,16 @@
+@@ -434,6 +488,17 @@
+         return b""
+ 
+     def requete(self, msg):
++        # Lipstick's home screen turns a window from Wayland only when it says how its picture is turned, as Qt's
++        # windows do, and for that Lipstick takes the turn of its buffer. Told so, it makes the window wide and turns
++        # it, as it does for Qt's apps; the browser itself draws as always. Sharan's home screen turns every window.
++        oid, op = struct.unpack_from("<IH", msg, 0)
++        if op == 6 and oid in self.surfaces_fenetres and self.contenu_dit.get(oid, 0) != self.contenu:
++            self.contenu_dit[oid] = self.contenu
++            journal("contenu tourné pour Lipstick :", self.contenu, "surface", oid)
++            return message(oid, 7, struct.pack("<i", self.contenu)) + self._requete(msg)
++        return self._requete(msg)
++
++    def _requete(self, msg):
+         oid, op, taille = struct.unpack_from("<IHH", msg, 0)
+         self.derniers.append((time.monotonic() - DEBUT, ">", oid, op, taille))
+         if oid in self.xdg_bases and op == 3:  # pong
+@@ -603,10 +668,20 @@
          if resultat is not None:
              return resultat
          msg = self._evenement_base(msg)
 +        if oid in self.sorties and op == 0:  # wl_output.geometry: its last argument is the transform
 +            self.transformation = struct.unpack_from("<i", msg, taille - 4)[0] & 3
 +            self.tourner()
++            if TOUR is not None:
++                msg = bytearray(msg)
++                struct.pack_into("<i", msg, taille - 4, TOUR)
++            self.geometries_sorties[oid] = (bytes(msg[:taille]), self.geometries_sorties.get(oid, (None, 1))[1])
          if oid in self.xdg_fenetres and op == 0:
              l, h, n = struct.unpack_from("<iiI", msg, 8)
              with self.verrou:
@@ -45,15 +121,26 @@
              if 4 not in struct.unpack_from("<%dI" % (n // 4), msg, 20) and time.monotonic() - self.dernier_toucher < 7:
                  self.dernier_toucher = 0
                  threading.Thread(target=self.vider_anneau, args=("fenêtre désactivée juste après un appui",), daemon=True).start()
-@@ -645,6 +658,23 @@
+@@ -645,6 +720,34 @@
                  )
          return msg
  
++    def tour_change(self):
++        """Tells the browser the turn of the window as the screen's, as Lipstick says it: wl_output.geometry again,
++        with its done."""
++        for oid, (geometrie, version) in list(self.geometries_sorties.items()):
++            if geometrie and oid in self.sorties:
++                msg = bytearray(geometrie)
++                struct.pack_into("<i", msg, len(msg) - 4, TOUR)
++                self.vers_client(bytes(msg) + (message(oid, 2) if version >= 2 else b""))
++
 +    def tourner(self):
 +        """Tells the keyboard how Lipstick turned the window, in Maliit's angle, as Qt's input context does for
 +        Qt's apps. Lipstick says Landscape as transform 270 and Maliit as 90: the one is the other backwards.
 +        Only a wide window is turned; one wide while the phone is upright or upside down keeps its angle."""
 +        # ponytail: a tall window is taken as upright, though Sharan's home screen may turn it upside down (180).
++        # Upside down stays upright, as the home screen leaves it.
++        self.contenu = 0 if os.environ.get("WL_RELAIS_LIPSTICK_TOURNE") else self.transformation & 1 and self.transformation
 +        if not self.large:
 +            angle = 0
 +        elif self.transformation % 2:
@@ -69,16 +156,17 @@
      def racine(self, surface):
          """Surface that must receive input: Lipstick ignores the empty input
          regions of subsurfaces, so we walk up to the parent."""
-@@ -682,6 +712,8 @@
+@@ -682,6 +785,9 @@
                      self.xdg_bases.add(nouvel_id)
                  elif iface == "wp_viewporter":
                      self.viewporters.add(nouvel_id)
 +                elif iface == "wl_output":
 +                    self.sorties.add(nouvel_id)
++                    self.geometries_sorties[nouvel_id] = (None, version)
              elif oid in self.xdg_bases and op == 2:  # get_xdg_surface
                  xs, surf = struct.unpack_from("<II", msg, 8)
                  self.xdg_surfaces.add(xs)
-@@ -788,6 +820,7 @@
+@@ -788,6 +894,7 @@
                  self.xdg_surfaces.discard(i)
                  self.xdg_fenetres.discard(i)
                  self.sieges.discard(i)
@@ -86,7 +174,7 @@
                  self.tactiles.discard(i)
                  self.tactiles_reels.discard(i)
                  self.regions.pop(i, None)
-@@ -929,12 +962,15 @@
+@@ -929,12 +1036,15 @@
      def pompe(self, source, dest, traiter):
          tampon = bytearray()
          fds = []
@@ -102,7 +190,7 @@
                  tampon += donnees
                  sortie = bytearray()
                  pos = 0
-@@ -947,6 +983,7 @@
+@@ -947,6 +1057,7 @@
                      sortie += traiter(bytearray(tampon[pos : pos + taille]))
                      pos += taille
                  del tampon[:pos]
@@ -110,7 +198,7 @@
                  if sortie:
                      if dest is self.client:
                          with self.verrou_client:
-@@ -957,12 +994,34 @@
+@@ -957,12 +1068,34 @@
          except (OSError, ValueError) as e:
              journal("fin de pompe :", e)
          finally:
@@ -145,6 +233,25 @@
      def nature(self, oid):
          for nom, ens in (("wl_surface", self.surfaces), ("xdg_wm_base", self.xdg_bases), ("xdg_surface", self.xdg_surfaces),
                           ("xdg_toplevel", self.xdg_fenetres), ("wl_touch", self.tactiles), ("wl_pointer", self.pointeurs),
+@@ -1098,6 +1231,8 @@
+             print("[wl-relais] clavier Sailfish indisponible :", repr(e), file=sys.stderr, flush=True)
+     if VERBEUX:
+         commande_diagnostic(ecoute)
++    if os.environ.get("WL_RELAIS_TOUR_DCONF"):
++        threading.Thread(target=suivre_tour, daemon=True).start()
+     try:
+         while True:
+             client, _ = srv.accept()
+@@ -1110,8 +1245,7 @@
+                 continue
+             journal("nouveau client")
+             session = Session(client, serveur)
+-            if VERBEUX:
+-                SESSIONS.append(session)
++            SESSIONS[:] = [s for s in SESSIONS if s.client.fileno() >= 0] + [session]
+             session.lancer()
+     except KeyboardInterrupt:
+         pass
 --- a/maliit_pont.py
 +++ b/maliit_pont.py
 @@ -23,6 +23,7 @@
