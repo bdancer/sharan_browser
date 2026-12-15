@@ -17,7 +17,76 @@
          self.verrou_client = threading.Lock()
          self.derniere_serie = 1000
          self.dernier_temps = 0
-@@ -929,12 +932,15 @@
+@@ -263,6 +266,10 @@
+         self.fantomes = set()  # ids known to the client only (dummy callback on the Lipstick side)
+         self.gestionnaires_saisie = set()
+         self.saisies = {}  # zwp_text_input_v3 id -> SaisieTexte
++        self.sorties = set()  # wl_output
++        self.transformation = 0  # wl_output.transform: how the phone is held
++        self.large = False  # the window is wider than high: Lipstick has turned it
++        self.angle = 0  # what the keyboard was told
+         # Popups (menus, panels): Lipstick does not deliver touches to
+         # them; we present them to it as plain subsurfaces and play the
+         # xdg_popup role ourselves towards the client.
+@@ -603,10 +610,16 @@
+         if resultat is not None:
+             return resultat
+         msg = self._evenement_base(msg)
++        if oid in self.sorties and op == 0:  # wl_output.geometry: its last argument is the transform
++            self.transformation = struct.unpack_from("<i", msg, taille - 4)[0] & 3
++            self.tourner()
+         if oid in self.xdg_fenetres and op == 0:
+             l, h, n = struct.unpack_from("<iiI", msg, 8)
+             with self.verrou:
+                 self.conf_reelle[oid] = (l, h, bytes(msg[20 : 20 + n]))
++            if l > 0 and h > 0:
++                self.large = l > h
++                self.tourner()
+             if 4 not in struct.unpack_from("<%dI" % (n // 4), msg, 20) and time.monotonic() - self.dernier_toucher < 7:
+                 self.dernier_toucher = 0
+                 threading.Thread(target=self.vider_anneau, args=("fenêtre désactivée juste après un appui",), daemon=True).start()
+@@ -645,6 +658,23 @@
+                 )
+         return msg
+ 
++    def tourner(self):
++        """Tells the keyboard how Lipstick turned the window, in Maliit's angle, as Qt's input context does for
++        Qt's apps. Lipstick says Landscape as transform 270 and Maliit as 90: the one is the other backwards.
++        Only a wide window is turned; one wide while the phone is upright or upside down keeps its angle."""
++        # ponytail: a tall window is taken as upright, though Sharan's home screen may turn it upside down (180).
++        if not self.large:
++            angle = 0
++        elif self.transformation % 2:
++            angle = (4 - self.transformation) % 4 * 90
++        else:
++            angle = self.angle
++        if angle != self.angle:
++            self.angle = angle
++            journal("clavier tourné de", angle)
++            if PONT:
++                PONT.tourner(angle)
++
+     def racine(self, surface):
+         """Surface that must receive input: Lipstick ignores the empty input
+         regions of subsurfaces, so we walk up to the parent."""
+@@ -682,6 +712,8 @@
+                     self.xdg_bases.add(nouvel_id)
+                 elif iface == "wp_viewporter":
+                     self.viewporters.add(nouvel_id)
++                elif iface == "wl_output":
++                    self.sorties.add(nouvel_id)
+             elif oid in self.xdg_bases and op == 2:  # get_xdg_surface
+                 xs, surf = struct.unpack_from("<II", msg, 8)
+                 self.xdg_surfaces.add(xs)
+@@ -788,6 +820,7 @@
+                 self.xdg_surfaces.discard(i)
+                 self.xdg_fenetres.discard(i)
+                 self.sieges.discard(i)
++                self.sorties.discard(i)
+                 self.tactiles.discard(i)
+                 self.tactiles_reels.discard(i)
+                 self.regions.pop(i, None)
+@@ -929,12 +962,15 @@
      def pompe(self, source, dest, traiter):
          tampon = bytearray()
          fds = []
@@ -33,7 +102,7 @@
                  tampon += donnees
                  sortie = bytearray()
                  pos = 0
-@@ -947,6 +953,7 @@
+@@ -947,6 +983,7 @@
                      sortie += traiter(bytearray(tampon[pos : pos + taille]))
                      pos += taille
                  del tampon[:pos]
@@ -41,7 +110,7 @@
                  if sortie:
                      if dest is self.client:
                          with self.verrou_client:
-@@ -957,12 +964,34 @@
+@@ -957,12 +994,34 @@
          except (OSError, ValueError) as e:
              journal("fin de pompe :", e)
          finally:
@@ -76,3 +145,31 @@
      def nature(self, oid):
          for nom, ens in (("wl_surface", self.surfaces), ("xdg_wm_base", self.xdg_bases), ("xdg_surface", self.xdg_surfaces),
                           ("xdg_toplevel", self.xdg_fenetres), ("wl_touch", self.tactiles), ("wl_pointer", self.pointeurs),
+--- a/maliit_pont.py
++++ b/maliit_pont.py
+@@ -23,6 +23,7 @@
+         self.derniere = None
+         self.cible = None  # object receiving the text (see SaisieTexte in the relay)
+         self.visible = False
++        self.angle = 0
+         dbus.mainloop.glib.threads_init()
+         self.boucle_dbus = dbus.mainloop.glib.DBusGMainLoop()
+         self.conn = None
+@@ -106,9 +107,17 @@
+ 
+         self.GLib.idle_add(faire)
+ 
++    def tourner(self, angle):
++        """How the window is turned, as Maliit counts it (0, 90, 180, 270): the keyboard turns with it.
++        Maliit takes it only from the context that is active, as Qt's input context sends it."""
++        self.angle = angle
++        if self.cible is not None:
++            self._envoyer("appOrientationChanged", "i", angle)
++
+     def montrer(self, cible, infos):
+         self.cible = self.derniere = cible
+         self._envoyer("activateContext")
++        self._envoyer("appOrientationChanged", "i", self.angle)
+         self.informer(infos, True)
+         self._envoyer("showInputMethod")
+ 
