@@ -92,5 +92,18 @@ fi
 trap 'kill $BROWSER' TERM INT HUP
 wait $BROWSER; RESULT=$?
 kill -0 $BROWSER 2> /dev/null && wait $BROWSER  # a signal ends the first wait
+# A restart (Protected Video asks for one) starts the next browser as this one ends, and the profile says so. The
+# relay stays while that one runs: it takes the lock in the profile within a few seconds.
+while grep -qs '"was":{"restarted":true' "$DATA/profile/Local State"; do
+    i=0; NEXT=
+    while [ $i -lt 100 ]; do
+        NEXT=$(readlink "$DATA/profile/SingletonLock"); NEXT=${NEXT##*-}
+        [ -n "$NEXT" ] && [ "$NEXT" != "$BROWSER" ] && kill -0 "$NEXT" 2> /dev/null && break
+        NEXT=; i=$((i+1)); sleep .1
+    done
+    [ -n "$NEXT" ] || break
+    BROWSER=$NEXT  # for the trap too
+    while kill -0 $BROWSER 2> /dev/null; do sleep 1; done
+done
 kill $RELAY 2> /dev/null
 exit $RESULT

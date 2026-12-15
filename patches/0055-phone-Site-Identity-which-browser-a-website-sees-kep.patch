@@ -1,0 +1,916 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Tue, 15 Dec 2026 13:51:17 +0200
+Subject: [PATCH] phone: Site Identity, which browser a website sees, kept for
+ each website
+
+Some websites refuse a phone, such as those that play films only in their own
+apps there. Site Identity in the menu replaces Desktop Site: Phone (Android),
+the build's own; Phone (Linux), "Sailfish OS 5.2 like Android 10" as Ubuntu
+Touch says it, with the phone's version; Desktop (Linux), Windows, Mac, Tablet
+or Custom. It is kept for each website in a website setting of Chromium's,
+PHONE_SITE_IDENTITY; Settings has the default for all websites and the custom
+user agent. Each one is Chromium's user agent override, set as a navigation
+starts, with client hints to match (Phone (Linux) keeps Android's: they have
+no "like"). Desktop (Linux), Windows and Mac lay pages out as on a computer,
+980 wide without their viewport tag.
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index df29d08..abf1cca 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1178,6 +1178,7 @@ source_set("core") {
+     "//chrome/browser/media",
+     "//chrome/browser/media:audio_process_ml_model_forwarder",
+     "//chrome/browser/media:helium_widevine",
++    "//chrome/browser/ui/phone:phone_site_identity",
+     "//chrome/browser/media/prefs",
+     "//chrome/browser/media/router",
+     "//chrome/browser/media/router:media_router_feature",
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 26ebf66..3fe7831 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -218,6 +218,7 @@
+ #include "chrome/browser/ui/login/http_auth_coordinator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "chrome/browser/ui/phone/phone_site_identity.h"
+ #include "chrome/browser/ui/prefs/pref_watcher.h"
+ #include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
+ #include "chrome/browser/ui/startup/google_chrome_scheme_util.h"
+@@ -4781,8 +4782,10 @@ namespace {
+ // --enable-viewport: websites are laid out as on a phone. The viewport tag
+ // counts, and a page without one is laid out 980 wide and shrunk to fit. The
+ // browser's own pages and extensions have no such tag and stay as they are.
+-// Returns whether something changed.
+-bool ApplyPhoneViewport(content::SiteInstance& main_frame_site,
++// A website that sees a desktop (PhoneSiteIdentity) is laid out as on one, 980
++// wide, without its viewport tag. Returns whether something changed.
++bool ApplyPhoneViewport(content::WebContents* web_contents,
++                        content::SiteInstance& main_frame_site,
+                         WebPreferences* web_prefs) {
+   const auto& site = main_frame_site.GetSecurityPrincipal();
+   const bool phone = base::CommandLine::ForCurrentProcess()->HasSwitch(
+@@ -4790,12 +4793,15 @@ bool ApplyPhoneViewport(content::SiteInstance& main_frame_site,
+                      (site.SchemeIs(url::kHttpScheme) ||
+                       site.SchemeIs(url::kHttpsScheme) ||
+                       site.SchemeIs(url::kFileScheme));
++  const bool tag = phone && !PhoneSiteIdentity::HasDesktopLayout(
++                                web_contents->GetBrowserContext(),
++                                site.GetDeprecatedSiteURL());
+   if (web_prefs->viewport_enabled == phone &&
+-      web_prefs->viewport_meta_enabled == phone) {
++      web_prefs->viewport_meta_enabled == tag) {
+     return false;
+   }
+   web_prefs->viewport_enabled = phone;
+-  web_prefs->viewport_meta_enabled = phone;
++  web_prefs->viewport_meta_enabled = tag;
+   web_prefs->viewport_style = phone ? blink::mojom::ViewportStyle::kMobile
+                                     : blink::mojom::ViewportStyle::kDefault;
+   web_prefs->shrinks_viewport_contents_to_fit = phone;
+@@ -5168,7 +5174,7 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+ #endif
+ 
+ #if BUILDFLAG(IS_LINUX)
+-  ApplyPhoneViewport(main_frame_site, web_prefs);
++  ApplyPhoneViewport(web_contents, main_frame_site, web_prefs);
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+           switches::kEnableViewport)) {
+     // A finger, also when the compositor announces a mouse as Sailfish's does.
+@@ -5268,7 +5274,7 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE) && !BUILDFLAG(IS_ANDROID)
+ 
+ #if BUILDFLAG(IS_LINUX)
+-  prefs_changed |= ApplyPhoneViewport(main_frame_site, web_prefs);
++  prefs_changed |= ApplyPhoneViewport(web_contents, main_frame_site, web_prefs);
+ #endif
+ 
+   for (auto& parts : extra_parts_) {
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 7a4c216..e6b5026 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -510,6 +510,9 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+       settings_api::PrefType::kString;
+   (*s_allowlist)[::prefs::kHeliumServicesConsented] =
+       settings_api::PrefType::kBoolean;
++  (*s_allowlist)[::prefs::kPhoneSiteIdentity] = settings_api::PrefType::kString;
++  (*s_allowlist)[::prefs::kPhoneSiteIdentityCustom] =
++      settings_api::PrefType::kString;
+ 
+   // Privacy Guide
+   (*s_allowlist)[::prefs::kPrivacyGuideViewed] =
+diff --git a/chrome/browser/resources/phone/pages.html b/chrome/browser/resources/phone/pages.html
+index d165002..f01a499 100644
+--- a/chrome/browser/resources/phone/pages.html
++++ b/chrome/browser/resources/phone/pages.html
+@@ -48,6 +48,7 @@
+   <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M5 19l2.757 -7.351a1 1 0 0 1 .936 -.649h12.307a1 1 0 0 1 .986 1.164l-.996 5.211a2 2 0 0 1 -1.964 1.625h-14.026a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2" /></symbol>
+   <symbol id="i-clipboard" viewBox="0 0 24 24"><path d="M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2" /><path d="M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2" /></symbol>
+   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /></symbol>
++  <symbol id="i-device-desktop" viewBox="0 0 24 24"><path d="M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10" /><path d="M7 20h10" /><path d="M9 16v4" /><path d="M15 16v4" /></symbol>
+   <symbol id="i-movie" viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12" /><path d="M8 4l0 16" /><path d="M16 4l0 16" /><path d="M4 8l4 0" /><path d="M4 16l4 0" /><path d="M4 12l16 0" /><path d="M16 8l4 0" /><path d="M16 16l4 0" /></symbol>
+   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8" /><path d="M17.7 5a9 9 0 0 1 0 14" /><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5" /></symbol>
+   <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" /></symbol>
+diff --git a/chrome/browser/resources/phone/phone.css b/chrome/browser/resources/phone/phone.css
+index 5d6b9e3..6e2428c 100644
+--- a/chrome/browser/resources/phone/phone.css
++++ b/chrome/browser/resources/phone/phone.css
+@@ -121,8 +121,14 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+   background: radial-gradient(circle at 13px, #fff 10px, #fff0 10.5px) var(--line); transition: background-position .15s; }
+ .row[aria-checked=true]::after { background: radial-gradient(circle at 31px, #fff 10px, #fff0 10.5px) var(--accent); }
+ .line { height: 1px; background: var(--line); margin: 5px 14px; }
+-#shield header { padding: 4px 14px 12px; color: var(--sub); font-size: 15px; }
+-#shield h1 { color: var(--on); font-size: 20px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
++#shield header, #identity header { padding: 4px 14px 12px; color: var(--sub); font-size: 15px; }
++#shield h1, #identity h1 { color: var(--on); font-size: 20px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
++.row small { color: var(--sub); font-size: 14px; }
++.row[role=radio] { height: 60px; }
++.row[role=radio] span small { display: block; }
++.row[role=radio]::after { content: none; }
++.row .tick { visibility: hidden; color: var(--accent); }
++.row[aria-checked=true] .tick { visibility: visible; }
+ 
+ #toast { position: absolute; left: 18px; right: 18px; bottom: 82px; height: 58px; border-radius: 29px; background: var(--pill);
+          display: flex; align-items: center; justify-content: space-between; padding: 0 5px 0 20px; font-size: 15px; font-weight: 600;
+diff --git a/chrome/browser/resources/phone/phone.html b/chrome/browser/resources/phone/phone.html
+index ac28a10..4017bdb 100644
+--- a/chrome/browser/resources/phone/phone.html
++++ b/chrome/browser/resources/phone/phone.html
+@@ -39,6 +39,9 @@
+   <symbol id="i-audio" viewBox="0 0 24 24"><path d="M3 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /><path d="M13 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /><path d="M9 17v-13h10v13" /><path d="M9 8h10" /></symbol>
+   <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6l6 6" /></symbol>
+   <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6l-6 6" /></symbol>
++  <symbol id="i-device-mobile" viewBox="0 0 24 24"><path d="M6 5a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-14" /><path d="M11 4h2" /><path d="M12 17v.01" /></symbol>
++  <symbol id="i-device-tablet" viewBox="0 0 24 24"><path d="M5 4a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v16a1 1 0 0 1 -1 1h-12a1 1 0 0 1 -1 -1v-16" /><path d="M11 17a1 1 0 1 0 2 0a1 1 0 0 0 -2 0" /></symbol>
++  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" /><path d="M13.5 6.5l4 4" /></symbol>
+   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5l10 -10" /></symbol>
+ </svg>
+ 
+@@ -90,7 +93,7 @@
+   <div class="line"></div>
+   <button class="row" data-command="findInPage" data-website><svg aria-hidden="true"><use href="#i-file-search"/></svg><span>Find in Page</span></button>
+   <button class="row" data-command="translate" data-website><svg aria-hidden="true"><use href="#i-language"/></svg><span>Translate</span></button>
+-  <button class="row" data-command="desktopSite" data-website role="switch" aria-checked="false"><svg aria-hidden="true"><use href="#i-device-desktop"/></svg><span>Desktop Site</span></button>
++  <button id="identityRow" class="row" data-website><svg aria-hidden="true"><use href="#i-device-desktop"/></svg><span>Site Identity</span><small></small></button>
+   <button class="row" data-command="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>Settings</span></button>
+ </div>
+ 
+@@ -101,6 +104,19 @@
+   <button class="row" data-command="sitePermissions"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>Site Permissions</span></button>
+ </div>
+ 
++<div id="identity" class="sheet" role="dialog" aria-label="Site Identity" hidden>
++  <header><h1>Site Identity</h1><span>Which browser this website sees</span></header>
++  <div role="radiogroup">
++  <button class="row" role="radio" data-identity="phone"><svg aria-hidden="true"><use href="#i-device-mobile"/></svg><span>Phone (Android)<small>Chrome on Android</small></span><svg class="tick" aria-hidden="true"><use href="#i-check"/></svg></button>
++  <button class="row" role="radio" data-identity="sailfish"><svg aria-hidden="true"><use href="#i-device-mobile"/></svg><span>Phone (Linux)<small>Sailfish OS, like Android</small></span><svg class="tick" aria-hidden="true"><use href="#i-check"/></svg></button>
++  <button class="row" role="radio" data-identity="desktop"><svg aria-hidden="true"><use href="#i-device-desktop"/></svg><span>Desktop (Linux)<small>Chrome on Linux</small></span><svg class="tick" aria-hidden="true"><use href="#i-check"/></svg></button>
++  <button class="row" role="radio" data-identity="windows"><svg aria-hidden="true"><use href="#i-device-desktop"/></svg><span>Windows<small>Chrome on Windows</small></span><svg class="tick" aria-hidden="true"><use href="#i-check"/></svg></button>
++  <button class="row" role="radio" data-identity="mac"><svg aria-hidden="true"><use href="#i-device-desktop"/></svg><span>Mac<small>Chrome on a Mac</small></span><svg class="tick" aria-hidden="true"><use href="#i-check"/></svg></button>
++  <button class="row" role="radio" data-identity="tablet"><svg aria-hidden="true"><use href="#i-device-tablet"/></svg><span>Tablet<small>Chrome on an Android tablet</small></span><svg class="tick" aria-hidden="true"><use href="#i-check"/></svg></button>
++  <button class="row" role="radio" data-identity="custom"><svg aria-hidden="true"><use href="#i-pencil"/></svg><span>Custom<small>The name in Settings</small></span><svg class="tick" aria-hidden="true"><use href="#i-check"/></svg></button>
++  </div>
++</div>
++
+ <div id="toast" role="status" hidden><span></span><button id="undo">Undo</button></div>
+ 
+ <template id="card">
+diff --git a/chrome/browser/resources/phone/phone.js b/chrome/browser/resources/phone/phone.js
+index 1ac238c..5da8b35 100644
+--- a/chrome/browser/resources/phone/phone.js
++++ b/chrome/browser/resources/phone/phone.js
+@@ -21,6 +21,7 @@
+  *   close: [id, ...]          close these tabs
+  *   command: name             see `data-command` in phone.html
+  *   blockAds: boolean         for the website that is shown
++ *   identity: name            Site Identity for the website that is shown
+  *
+  * A closed tab stays open in the browser until Undo is no longer offered. So
+  * Undo brings back everything in it, in private tabs too.
+@@ -29,7 +30,7 @@
+  *            isPrivate: boolean, active: boolean}} Tab
+  * @typedef {{tabs: Tab[], isPrivate: boolean, safeTop: number, host: string,
+  *            isWebsite: boolean, canGoForward: boolean, bookmarked: boolean,
+- *            desktopSite: boolean, secure: boolean, blocksAds: boolean,
++ *            identity: string, secure: boolean, blocksAds: boolean,
+  *            blocked: string, colors: Object<string, string>,
+  *            privateColors: Object<string, string>,
+  *            files?: import('./files.js').Options}} State
+@@ -232,8 +233,15 @@ function drawSheets() {
+       !state.canGoForward;
+   get('[data-command=bookmark]', HTMLElement).ariaPressed =
+       String(state.bookmarked);
+-  get('[data-command=desktopSite]', HTMLElement).ariaChecked =
+-      String(state.desktopSite);
++  for (const row of document.querySelectorAll('[data-identity]')) {
++    const checked =
++        /** @type {HTMLElement} */ (row).dataset['identity'] === state.identity;
++    row.ariaChecked = String(checked);
++    if (checked) {
++      get('#identityRow small', HTMLElement).textContent =
++          row.querySelector('span')?.firstChild?.textContent ?? '';
++    }
++  }
+ 
+   get('#shield h1', HTMLElement).textContent = state.host;
+   get('#blocked', HTMLElement).textContent = !state.blocksAds ?
+@@ -257,10 +265,11 @@ function draw() {
+   for (const [name, color] of Object.entries(colors ?? {})) {
+     style.setProperty(`--${name}`, color);
+   }
+-  for (const name of ['tabs', 'menu', 'shield', 'files']) {
++  for (const name of ['tabs', 'menu', 'shield', 'identity', 'files']) {
+     get(`#${name}`, HTMLElement).hidden = name !== view;
+   }
+-  get('#dim', HTMLElement).hidden = view !== 'menu' && view !== 'shield';
++  get('#dim', HTMLElement).hidden =
++      view !== 'menu' && view !== 'shield' && view !== 'identity';
+   drawTabs();
+   drawSheets();
+ }
+@@ -289,6 +298,15 @@ get('#blockAds', HTMLElement).onclick = () => {
+     send('blockAds', !state.blocksAds);
+   }
+ };
++// Site Identity: a sheet of its own, from the menu.
++get('#identityRow', HTMLElement).onclick = () => {
++  view = 'identity';
++  draw();
++};
++for (const row of document.querySelectorAll('[data-identity]')) {
++  /** @type {HTMLElement} */ (row).onclick = () =>
++      send('identity', /** @type {HTMLElement} */ (row).dataset['identity']);
++}
+ for (const button of document.querySelectorAll('[data-command]')) {
+   /** @type {HTMLElement} */ (button).onclick = () =>
+       send('command', /** @type {HTMLElement} */ (button).dataset['command']);
+diff --git a/chrome/browser/resources/phone/settings.js b/chrome/browser/resources/phone/settings.js
+index f9233de..0497a61 100644
+--- a/chrome/browser/resources/phone/settings.js
++++ b/chrome/browser/resources/phone/settings.js
+@@ -88,6 +88,8 @@ async function main() {
+           to('/translate', 'world', 'Translation'),
+           to('/protectedVideo', 'movie', 'Protected Video',
+              widevineState(widevine).word),
++          to('/siteIdentity', 'device-desktop', 'Site Identity',
++             IDENTITIES.find(i => i.value === pref(IDENTITY))?.title ?? ''),
+           to('/downloads', 'download', 'Downloads')),
+       heading('This Browser'),
+       card(
+@@ -915,6 +917,51 @@ async function services() {
+   ]);
+ }
+ 
++// Site Identity: which browser websites see. The menu sets it for one
++// website (phone_site_identity.cc), this the default and the custom name.
++
++const IDENTITY = 'phone.site_identity';
++const CUSTOM = 'phone.site_identity_custom';
++const IDENTITIES = [
++  {value: 'phone', title: 'Phone (Android)', about: 'Chrome on Android'},
++  {
++    value: 'sailfish',
++    title: 'Phone (Linux)',
++    about: 'Sailfish OS, like Android',
++  },
++  {value: 'desktop', title: 'Desktop (Linux)', about: 'Chrome on Linux'},
++  {value: 'windows', title: 'Windows', about: 'Chrome on Windows'},
++  {value: 'mac', title: 'Mac', about: 'Chrome on a Mac'},
++  {value: 'tablet', title: 'Tablet', about: 'Chrome on an Android tablet'},
++  {value: 'custom', title: 'Custom', about: 'The name below'},
++];
++
++function siteIdentity() {
++  return page('Site Identity', [
++    heading('For All Websites'),
++    choices({
++      options: IDENTITIES,
++      value: pref(IDENTITY),
++      change: value => setPref(IDENTITY, value),
++    }),
++    heading('Custom'),
++    form(
++        [{
++          name: 'name',
++          title: 'User Agent',
++          value: pref(CUSTOM),
++          hint: 'Mozilla/5.0 (…)',
++        }],
++        'Save',
++        async ({name}) => {
++          await setPref(CUSTOM, name);
++          toast('Saved');
++        }),
++    note(
++        'Desktop (Linux), Windows and Mac get pages laid out as on a computer, which you can zoom. A website can have its own: Site Identity in the menu there.'),
++  ]);
++}
++
+ // Protected Video: Widevine, which comes from Google only when the user wants
+ // it. A website that needs it offers it too (helium_widevine_permission.cc).
+ 
+@@ -1036,6 +1083,7 @@ const PAGES = {
+       code => speech().setEnableTranslationForLanguage(code, false)),
+   '/downloads': downloads,
+   '/protectedVideo': protectedVideo,
++  '/siteIdentity': siteIdentity,
+   '/content/protectedContent': protectedVideo,
+   '/services': services,
+   '/help': about,
+diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
+index d7a17d6..d9b0692 100644
+--- a/chrome/browser/ui/browser_ui_prefs.cc
++++ b/chrome/browser/ui/browser_ui_prefs.cc
+@@ -269,6 +269,8 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+ 
+   {
+     registry->RegisterIntegerPref(prefs::kHeliumSchemaVersion, 0);
++    registry->RegisterStringPref(prefs::kPhoneSiteIdentity, "phone");
++    registry->RegisterStringPref(prefs::kPhoneSiteIdentityCustom, "");
+     registry->RegisterBooleanPref(prefs::kHeliumDisableSchemaAlerts, false);
+     registry->RegisterBooleanPref(prefs::kHeliumServicesEnabled, true);
+     registry->RegisterBooleanPref(prefs::kHeliumBangsEnabled, true);
+diff --git a/chrome/browser/ui/phone/BUILD.gn b/chrome/browser/ui/phone/BUILD.gn
+index a7305ff..caac8d5 100644
+--- a/chrome/browser/ui/phone/BUILD.gn
++++ b/chrome/browser/ui/phone/BUILD.gn
+@@ -33,6 +33,25 @@ source_set("phone_theme") {
+   ]
+ }
+ 
++source_set("phone_site_identity") {
++  sources = [
++    "phone_site_identity.cc",
++    "phone_site_identity.h",
++  ]
++  public_deps = [ "//content/public/browser" ]
++  deps = [
++    "//base",
++    "//chrome/browser/content_settings:content_settings_factory",
++    "//chrome/browser/profiles:profile",
++    "//chrome/common:constants",
++    "//components/content_settings/core/browser",
++    "//components/embedder_support:user_agent",
++    "//components/prefs",
++    "//third_party/blink/public/common",
++    "//url",
++  ]
++}
++
+ source_set("phone_page") {
+   sources = [
+     "phone_page.cc",
+diff --git a/chrome/browser/ui/phone/phone_site_identity.cc b/chrome/browser/ui/phone/phone_site_identity.cc
+new file mode 100644
+index 0000000..45290ad
+--- /dev/null
++++ b/chrome/browser/ui/phone/phone_site_identity.cc
+@@ -0,0 +1,217 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/phone/phone_site_identity.h"
++
++#include <algorithm>
++#include <optional>
++#include <string_view>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/common/pref_names.h"
++#include "components/content_settings/core/browser/host_content_settings_map.h"
++#include "components/embedder_support/user_agent_utils.h"
++#include "components/prefs/pref_service.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/web_contents.h"
++#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++#include "url/gurl.h"
++
++namespace {
++
++constexpr std::string_view kPhone = "phone";
++constexpr std::string_view kSailfish = "sailfish";
++constexpr std::string_view kCustom = "custom";
++
++// Phone (Linux): what the phone is, said as Ubuntu Touch says it, "Linux;
++// Sailfish OS 5.2 like Android 10; Mobile". The version is the phone's own,
++// its first two numbers. Client hints have no "like" and stay Android's.
++const std::string& GetSailfishPlatform() {
++  static const base::NoDestructor<std::string> platform([] {
++    std::string text;
++    std::vector<std::string_view> numbers;
++    // ponytail: read once, on the thread of the first navigation; the file
++    // is small and local.
++    if (base::ReadFileToString(base::FilePath("/etc/os-release"), &text)) {
++      for (std::string_view line : base::SplitStringPiece(
++               text, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++        if (base::StartsWith(line, "VERSION_ID=")) {
++          numbers = base::SplitStringPiece(
++              base::TrimString(line.substr(11), "\"'", base::TRIM_ALL), ".",
++              base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++        }
++      }
++    }
++    if (numbers.size() > 2) {
++      numbers.resize(2);
++    }
++    const bool usable =
++        !numbers.empty() &&
++        std::ranges::all_of(numbers, [](std::string_view n) {
++          return !n.empty() && base::ContainsOnlyChars(n, "0123456789");
++        });
++    return base::StrCat({"Linux; Sailfish OS",
++                         usable ? " " + base::JoinString(numbers, ".") : "",
++                         " like Android 10; Mobile"});
++  }());
++  return *platform;
++}
++
++// What Chrome says on each of them.
++struct Kind {
++  std::string_view identity;
++  std::string_view os;
++  std::string_view platform;
++  std::string_view platform_version;
++  bool tablet;
++};
++constexpr Kind kKinds[] = {
++    {"desktop", "X11; Linux x86_64", "Linux", "", false},
++    {"windows", "Windows NT 10.0; Win64; x64", "Windows", "10.0.0", false},
++    {"mac", "Macintosh; Intel Mac OS X 10_15_7", "macOS", "15.0.0", false},
++    // Chrome on an Android tablet: no "Mobile" in the name.
++    {"tablet", "Linux; Android 10; K", "Android", "", true},
++};
++
++const Kind* FindKind(std::string_view identity) {
++  for (const Kind& kind : kKinds) {
++    if (kind.identity == identity) {
++      return &kind;
++    }
++  }
++  return nullptr;
++}
++
++PrefService& GetPrefs(content::BrowserContext* context) {
++  return *Profile::FromBrowserContext(context)->GetPrefs();
++}
++
++// Nothing for the phone, which is the build's own name.
++std::optional<blink::UserAgentOverride> GetOverride(
++    content::BrowserContext* context,
++    std::string_view identity) {
++  blink::UserAgentOverride name;
++  if (identity == kSailfish) {
++    name.ua_string_override = embedder_support::BuildUserAgentFromOSAndProduct(
++        GetSailfishPlatform(),
++        base::StrCat({embedder_support::GetProductAndVersion(), " Mobile"}));
++    name.ua_metadata_override = embedder_support::GetUserAgentMetadata();
++    return name;
++  }
++  if (identity == kCustom) {
++    name.ua_string_override =
++        GetPrefs(context).GetString(prefs::kPhoneSiteIdentityCustom);
++    // A name of its own says nothing in client hints.
++    if (name.ua_string_override.empty()) {
++      return std::nullopt;
++    }
++    return name;
++  }
++  const Kind* const kind = FindKind(identity);
++  if (!kind) {
++    return std::nullopt;
++  }
++  name.ua_string_override = embedder_support::BuildUserAgentFromOSAndProduct(
++      std::string(kind->os), embedder_support::GetProductAndVersion());
++  blink::UserAgentMetadata hints = embedder_support::GetUserAgentMetadata();
++  hints.mobile = false;
++  hints.platform = std::string(kind->platform);
++  hints.platform_version = std::string(kind->platform_version);
++  hints.model.clear();
++  if (!kind->tablet) {
++    hints.architecture = "x86";
++    hints.bitness = "64";
++  }
++  hints.form_factors = {kind->tablet ? blink::kTabletFormFactor
++                                     : blink::kDesktopFormFactor};
++  name.ua_metadata_override = std::move(hints);
++  return name;
++}
++
++}  // namespace
++
++PhoneSiteIdentity::PhoneSiteIdentity(content::WebContents* contents)
++    : content::WebContentsObserver(contents),
++      content::WebContentsUserData<PhoneSiteIdentity>(*contents) {}
++
++PhoneSiteIdentity::~PhoneSiteIdentity() = default;
++
++// static
++std::string PhoneSiteIdentity::Get(content::BrowserContext* context,
++                                   const GURL& url) {
++  if (url.SchemeIsHTTPOrHTTPS()) {
++    const base::Value own =
++        HostContentSettingsMapFactory::GetForProfile(context)
++            ->GetWebsiteSetting(url, url,
++                                ContentSettingsType::PHONE_SITE_IDENTITY);
++    if (own.is_string() &&
++        (own.GetString() == kPhone || own.GetString() == kSailfish ||
++         own.GetString() == kCustom || FindKind(own.GetString()))) {
++      return own.GetString();
++    }
++  }
++  return GetPrefs(context).GetString(prefs::kPhoneSiteIdentity);
++}
++
++// static
++void PhoneSiteIdentity::Set(content::WebContents& contents,
++                            std::string_view identity) {
++  content::NavigationEntry* const entry =
++      contents.GetController().GetLastCommittedEntry();
++  if (!entry || !entry->GetURL().SchemeIsHTTPOrHTTPS()) {
++    return;
++  }
++  // The default is kept as no setting, so that it follows the default.
++  const bool is_default = identity == GetPrefs(contents.GetBrowserContext())
++                                          .GetString(prefs::kPhoneSiteIdentity);
++  HostContentSettingsMapFactory::GetForProfile(contents.GetBrowserContext())
++      ->SetWebsiteSettingDefaultScope(
++          entry->GetURL(), GURL(), ContentSettingsType::PHONE_SITE_IDENTITY,
++          is_default ? base::Value() : base::Value(identity));
++  // From the start: a website may have sent a phone to another address.
++  contents.GetController().LoadOriginalRequestURL();
++}
++
++// static
++bool PhoneSiteIdentity::HasDesktopLayout(content::BrowserContext* context,
++                                         const GURL& url) {
++  const std::string identity = Get(context, url);
++  if (identity == kCustom) {
++    // ponytail: "Mobi" is how websites tell a phone (MDN's advice); a custom
++    // name without it gets a desktop's layout.
++    const std::string& custom =
++        GetPrefs(context).GetString(prefs::kPhoneSiteIdentityCustom);
++    return !custom.empty() && custom.find("Mobi") == std::string::npos;
++  }
++  const Kind* const kind = FindKind(identity);
++  return kind && !kind->tablet;
++}
++
++void PhoneSiteIdentity::DidStartNavigation(
++    content::NavigationHandle* navigation) {
++  // A frame inside a page goes with the page.
++  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument()) {
++    return;
++  }
++  content::BrowserContext* const context = web_contents()->GetBrowserContext();
++  const std::optional<blink::UserAgentOverride> name =
++      GetOverride(context, Get(context, navigation->GetURL()));
++  // Chromium takes a new name here without loading the page twice.
++  if (name) {
++    web_contents()->SetUserAgentOverride(*name, /*override_in_new_tabs=*/false);
++  }
++  navigation->SetIsOverridingUserAgent(name.has_value());
++}
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(PhoneSiteIdentity);
+diff --git a/chrome/browser/ui/phone/phone_site_identity.h b/chrome/browser/ui/phone/phone_site_identity.h
+new file mode 100644
+index 0000000..86147d2
+--- /dev/null
++++ b/chrome/browser/ui/phone/phone_site_identity.h
+@@ -0,0 +1,51 @@
++// Copyright 2026 The Helium Jolla Authors
++// Use of this source code is governed by a GPL-3.0 license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_PHONE_PHONE_SITE_IDENTITY_H_
++#define CHROME_BROWSER_UI_PHONE_PHONE_SITE_IDENTITY_H_
++
++#include <string>
++#include <string_view>
++
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
++
++class GURL;
++
++namespace content {
++class BrowserContext;
++}
++
++// Which browser a website sees: Site Identity in the menu, kept for each
++// website, and its default in Settings. "phone" is this build's own, Chrome on
++// Android (--use-mobile-user-agent); "sailfish", "desktop", "windows", "mac",
++// "tablet" and "custom" are Chromium's user agent override, with client hints
++// to match.
++// Some websites refuse a phone, such as those that play films only in their
++// own apps there.
++class PhoneSiteIdentity
++    : public content::WebContentsObserver,
++      public content::WebContentsUserData<PhoneSiteIdentity> {
++ public:
++  ~PhoneSiteIdentity() override;
++
++  static std::string Get(content::BrowserContext* context, const GURL& url);
++
++  // For the website in `contents`, which then loads again.
++  static void Set(content::WebContents& contents, std::string_view identity);
++
++  // Whether a page is laid out as on a desktop, without its viewport tag.
++  static bool HasDesktopLayout(content::BrowserContext* context,
++                               const GURL& url);
++
++  // content::WebContentsObserver:
++  void DidStartNavigation(content::NavigationHandle* navigation) override;
++
++ private:
++  friend class content::WebContentsUserData<PhoneSiteIdentity>;
++  explicit PhoneSiteIdentity(content::WebContents* contents);
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++#endif  // CHROME_BROWSER_UI_PHONE_PHONE_SITE_IDENTITY_H_
+diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
+index 97c7952..a4db1c2 100644
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -556,6 +556,7 @@ if (!is_android) {
+       ":tab_strip",
+       ":tabs",
+       ":utils",
++      "//chrome/browser/ui/phone:phone_site_identity",
+       "//brave/browser/containers",
+       "//brave/components/containers/core/common",
+       "//chrome/app:command_ids",
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+index f274bae..c307223 100644
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -152,6 +152,7 @@
+ #include "chrome/browser/ui/performance_controls/memory_saver_chip_controller.h"
+ #include "chrome/browser/ui/performance_controls/memory_saver_chip_tab_helper.h"
+ #include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
++#include "chrome/browser/ui/phone/phone_site_identity.h"
+ #include "chrome/browser/ui/prefs/prefs_tab_helper.h"
+ #include "chrome/browser/ui/read_anything/read_anything_controller.h"
+ #include "chrome/browser/ui/recently_audible_helper.h"
+@@ -593,6 +594,7 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+   }
+ 
+   BookmarkTabHelper::CreateForWebContents(tab.GetContents());
++  PhoneSiteIdentity::CreateForWebContents(tab.GetContents());
+   if (tab.GetBrowserWindowInterface()->GetType() ==
+           BrowserWindowInterface::TYPE_NORMAL &&
+       page_action_controller_->ActionExists(kActionBookmarkThisTab)) {
+@@ -1590,6 +1592,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+   }
+ 
+   BookmarkTabHelper::CreateForWebContents(new_contents);
++  PhoneSiteIdentity::CreateForWebContents(new_contents);
+ 
+   focus_tab_after_navigation_helper_ =
+       std::make_unique<FocusTabAfterNavigationHelper>(new_contents);
+diff --git a/chrome/browser/ui/views/phone/BUILD.gn b/chrome/browser/ui/views/phone/BUILD.gn
+index 2164ab6..521489b 100644
+--- a/chrome/browser/ui/views/phone/BUILD.gn
++++ b/chrome/browser/ui/views/phone/BUILD.gn
+@@ -72,6 +72,7 @@ source_set("phone_sheet") {
+     "//chrome/browser/ui/bookmarks",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/page_info",
++    "//chrome/browser/ui/phone:phone_site_identity",
+     "//chrome/browser/ui/phone:phone_theme",
+     "//chrome/browser/ui/phone:phone_ui",
+     "//chrome/browser/ui/phone:phone_words",
+diff --git a/chrome/browser/ui/views/phone/phone_page_ui.cc b/chrome/browser/ui/views/phone/phone_page_ui.cc
+index e8185bc..7ecde1d 100644
+--- a/chrome/browser/ui/views/phone/phone_page_ui.cc
++++ b/chrome/browser/ui/views/phone/phone_page_ui.cc
+@@ -30,7 +30,7 @@ class PhonePageHandler : public content::WebUIMessageHandler {
+   void RegisterMessages() override {
+     for (const char* name :
+          {"ready", "hide", "kind", "select", "close", "command", "blockAds",
+-          "openFolder", "choose", "takePhoto"}) {
++          "identity", "openFolder", "choose", "takePhoto"}) {
+       web_ui()->RegisterMessageCallback(
+           name, base::BindRepeating(&PhonePageHandler::OnMessage,
+                                     base::Unretained(this), std::string(name)));
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.cc b/chrome/browser/ui/views/phone/phone_sheet.cc
+index 889ad9a..298a287 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.cc
++++ b/chrome/browser/ui/views/phone/phone_sheet.cc
+@@ -23,6 +23,7 @@
+ #include "chrome/browser/ui/bubble_anchor_util.h"
+ #include "chrome/browser/ui/chrome_pages.h"
+ #include "chrome/browser/ui/page_info/page_info_dialog.h"
++#include "chrome/browser/ui/phone/phone_site_identity.h"
+ #include "chrome/browser/ui/phone/phone_theme.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/phone/phone_words.h"
+@@ -33,7 +34,6 @@
+ #include "chrome/browser/ui/views/phone/phone_blocker.h"
+ #include "chrome/browser/ui/views/theme_copying_widget.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+-#include "components/embedder_support/user_agent_utils.h"
+ #include "components/favicon/content/content_favicon_driver.h"
+ #include "components/security_state/core/security_state.h"
+ #include "components/tabs/public/tab_interface.h"
+@@ -45,7 +45,6 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_ui.h"
+ #include "content/public/common/url_constants.h"
+-#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/base/webui/web_ui_util.h"
+ #include "ui/gfx/image/image.h"
+@@ -77,9 +76,6 @@ constexpr auto kCommands = base::MakeFixedFlatMap<std::string_view, int>({
+     {"translate", IDC_SHOW_TRANSLATE},
+ });
+ 
+-// What a desktop Chromium calls itself. The default here is that of a phone.
+-constexpr char kDesktopPlatform[] = "X11; Linux x86_64";
+-
+ std::string GetIcon(content::WebContents* contents) {
+   auto* const driver = favicon::ContentFaviconDriver::FromWebContents(contents);
+   if (!driver || !driver->FaviconIsValid()) {
+@@ -228,6 +224,12 @@ void PhoneSheet::OnMessage(std::string_view name, const base::Value& argument) {
+     if (files_ && files_->OnMessage(name, argument)) {
+       Hide();
+     }
++  } else if (name == "identity" && argument.is_string()) {
++    Hide();
++    if (content::WebContents* const website =
++            browser_->GetTabStripModel()->GetActiveWebContents()) {
++      PhoneSiteIdentity::Set(*website, argument.GetString());
++    }
+   } else if (name == "blockAds") {
+     // The website loads again, and UpdatePage() follows from that.
+     if (content::WebContents* const website =
+@@ -369,15 +371,15 @@ base::DictValue PhoneSheet::GetState() const {
+   content::WebContents* const website =
+       browser_->GetTabStripModel()->GetActiveWebContents();
+   const GURL url = website ? website->GetLastCommittedURL() : GURL();
+-  content::NavigationEntry* const entry =
+-      website ? website->GetController().GetLastCommittedEntry() : nullptr;
+   BookmarkTabHelper* const bookmark =
+       website ? BookmarkTabHelper::FromWebContents(website) : nullptr;
+   state.Set("host", url.GetHost());
+   state.Set("isWebsite", url.SchemeIsHTTPOrHTTPS());
+   state.Set("canGoForward", website && website->GetController().CanGoForward());
+   state.Set("bookmarked", bookmark && bookmark->is_starred());
+-  state.Set("desktopSite", entry && entry->GetIsOverridingUserAgent());
++  state.Set("identity",
++            website ? PhoneSiteIdentity::Get(website->GetBrowserContext(), url)
++                    : std::string());
+   state.Set("secure", website && chrome_security_state::GetSecurityLevel(
+                                      website) == security_state::SECURE);
+   const PhoneBlockerState blocker =
+@@ -482,8 +484,6 @@ void PhoneSheet::Run(std::string_view command) {
+   Hide();
+   if (command == "newTab" || command == "newPrivateTab") {
+     OpenTab(command == "newPrivateTab");
+-  } else if (command == "desktopSite") {
+-    ToggleDesktopSite();
+   } else if (command == "sitePermissions" && website) {
+     chrome::ShowSiteSettings(browser_, website->GetLastCommittedURL());
+   } else if (command == "connection" && website) {
+@@ -508,31 +508,6 @@ void PhoneSheet::OpenTab(bool is_private) {
+   }
+ }
+ 
+-void PhoneSheet::ToggleDesktopSite() {
+-  content::WebContents* const website =
+-      browser_->GetTabStripModel()->GetActiveWebContents();
+-  content::NavigationEntry* const entry =
+-      website ? website->GetController().GetLastCommittedEntry() : nullptr;
+-  if (!entry) {
+-    return;
+-  }
+-  const bool desktop = !entry->GetIsOverridingUserAgent();
+-  if (desktop) {
+-    blink::UserAgentOverride name;
+-    name.ua_string_override = embedder_support::BuildUserAgentFromOSAndProduct(
+-        kDesktopPlatform, embedder_support::GetProductAndVersion());
+-    name.ua_metadata_override = embedder_support::GetUserAgentMetadata();
+-    // The hints say the same as the name: a desktop.
+-    name.ua_metadata_override->mobile = false;
+-    name.ua_metadata_override->platform = "Linux";
+-    name.ua_metadata_override->model.clear();
+-    name.ua_metadata_override->form_factors = {blink::kDesktopFormFactor};
+-    website->SetUserAgentOverride(name, /*override_in_new_tabs=*/false);
+-  }
+-  entry->SetIsOverridingUserAgent(desktop);
+-  website->GetController().LoadOriginalRequestURL();
+-}
+-
+ void PhoneSheet::OnFolder(base::DictValue folder) {
+   web_view_->web_contents()->GetWebUI()->CallJavascriptFunctionUnsafe(
+       "phone.folder", folder);
+diff --git a/chrome/browser/ui/views/phone/phone_sheet.h b/chrome/browser/ui/views/phone/phone_sheet.h
+index 73f2c87..aab9fba 100644
+--- a/chrome/browser/ui/views/phone/phone_sheet.h
++++ b/chrome/browser/ui/views/phone/phone_sheet.h
+@@ -114,7 +114,6 @@ class PhoneSheet : public TabStripModelObserver,
+   void ShowNormalWindow();
+   void Run(std::string_view command);
+   void OpenTab(bool is_private);
+-  void ToggleDesktopSite();
+   void OnFolder(base::DictValue folder);
+   void OnPicture(content::WebContents* contents,
+                  ThumbnailTracker::CompressedThumbnailData data);
+diff --git a/chrome/browser/ui/webui/settings/site_settings_helper.cc b/chrome/browser/ui/webui/settings/site_settings_helper.cc
+index 26a3d62..c0ef6bd 100644
+--- a/chrome/browser/ui/webui/settings/site_settings_helper.cc
++++ b/chrome/browser/ui/webui/settings/site_settings_helper.cc
+@@ -257,6 +257,7 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
+     {ContentSettingsType::SUSPICIOUS_SITE_WARNING_DATA, nullptr},
+     {ContentSettingsType::WEBAUTHN_AMBIENT_SIGNIN_DATA, nullptr},
+     {ContentSettingsType::HELIUM_DRM, "helium-drm"},
++    {ContentSettingsType::PHONE_SITE_IDENTITY, nullptr},
+ });
+ 
+ static_assert(
+diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
+index 9f8d3c7..c32e62e 100644
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -1318,6 +1318,13 @@ inline constexpr char kViewSourceLineWrappingEnabled[] =
+ inline constexpr char kStaticStorageQuotaEnabled[] =
+     "static_storage_quota_enabled";
+ 
++// Which browser websites see on the phone, unless one has its own: "phone",
++// "sailfish", "desktop", "windows", "mac", "tablet" or "custom". See
++// PhoneSiteIdentity.
++inline constexpr char kPhoneSiteIdentity[] = "phone.site_identity";
++// The user agent of "custom".
++inline constexpr char kPhoneSiteIdentityCustom[] = "phone.site_identity_custom";
++
+ // *************** LOCAL STATE ***************
+ // These are attached to the machine/installation
+ 
+diff --git a/components/content_settings/core/browser/website_settings_registry.cc b/components/content_settings/core/browser/website_settings_registry.cc
+index f643eee..3029410 100644
+--- a/components/content_settings/core/browser/website_settings_registry.cc
++++ b/components/content_settings/core/browser/website_settings_registry.cc
+@@ -366,6 +366,11 @@ void WebsiteSettingsRegistry::Init() {
+            WebsiteSettingsInfo::UNSYNCABLE, WebsiteSettingsInfo::LOSSY,
+            WebsiteSettingsInfo::REQUESTING_SCHEMEFUL_SITE_ONLY_SCOPE, DESKTOP,
+            WebsiteSettingsInfo::INHERIT_IN_INCOGNITO);
++  Register(ContentSettingsType::PHONE_SITE_IDENTITY, "phone-site-identity",
++           base::Value(), WebsiteSettingsInfo::UNSYNCABLE,
++           WebsiteSettingsInfo::NOT_LOSSY,
++           WebsiteSettingsInfo::REQUESTING_SCHEMEFUL_SITE_ONLY_SCOPE,
++           PLATFORM_LINUX, WebsiteSettingsInfo::INHERIT_IN_INCOGNITO);
+ }
+ 
+ }  // namespace content_settings
+diff --git a/components/content_settings/core/common/content_settings_types.mojom b/components/content_settings/core/common/content_settings_types.mojom
+index 4481738..fd94b03 100644
+--- a/components/content_settings/core/common/content_settings_types.mojom
++++ b/components/content_settings/core/common/content_settings_types.mojom
+@@ -467,5 +467,8 @@ enum ContentSettingsType {
+ 
+   // Permission to use the Widevine CDM.
+   HELIUM_DRM,
++
++  // Which browser a website sees on the phone: a name such as "desktop".
++  PHONE_SITE_IDENTITY,
+ };
+ // LINT.ThenChange(//components/content_settings/core/common/content_settings_uma_constants.h:kContentSettingsTypeToHistogramValue)
+diff --git a/components/content_settings/core/common/content_settings_uma_constants.h b/components/content_settings/core/common/content_settings_uma_constants.h
+index 127e05d..6d0d0c8 100644
+--- a/components/content_settings/core/common/content_settings_uma_constants.h
++++ b/components/content_settings/core/common/content_settings_uma_constants.h
+@@ -23,6 +23,7 @@ inline constexpr auto kContentSettingsTypeToHistogramValue =
+         {ContentSettingsType::HELIUM_NOISE, 1000},
+         // Values above 1000 exceed the histogram bucket limit.
+         {ContentSettingsType::HELIUM_DRM, 999},
++        {ContentSettingsType::PHONE_SITE_IDENTITY, 998},
+         // Cookies was previously logged to bucket 0, which is not a valid
+         // bucket
+         // for linear histograms.
+diff --git a/tools/metrics/histograms/enums.xml b/tools/metrics/histograms/enums.xml
+index 6a718e1..c3c1678 100644
+--- a/tools/metrics/histograms/enums.xml
++++ b/tools/metrics/histograms/enums.xml
+@@ -2409,6 +2409,7 @@ Called by update_net_error_codes.py.-->
+   <int value="146" label="Inline cue menu"/>
+   <int value="147" label="Suspicious site warning data"/>
+   <int value="148" label="WebAuthn ambient sign-in data"/>
++  <int value="998" label="Phone site identity"/>
+   <int value="999" label="Helium DRM"/>
+   <int value="1000" label="Helium Noise"/>
+ </enum>

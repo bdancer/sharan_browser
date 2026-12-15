@@ -1,0 +1,560 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Tue, 15 Dec 2026 13:41:13 +0200
+Subject: [PATCH] phone: Protected Video, Widevine from Google when the user
+ wants it
+
+Helium already gets Widevine through its component updates, and Google offers
+it for linux_arm64. The phone lacked the way to it: the services that bring it
+are off until the user agrees. Download in the prompt of a website, or in
+Settings, is that yes, to the component updates only. Settings shows the state
+(Off, Downloading, Restart Needed, On with its version, Error and why) with
+Download From Google, Restart Browser and Remove. The prompt says where the
+module comes from and on what terms, Download or Not Now; Site Permissions has
+Protected Video for each website.
+
+diff --git a/chrome/browser/media/BUILD.gn b/chrome/browser/media/BUILD.gn
+index 1df7763..236ce51 100644
+--- a/chrome/browser/media/BUILD.gn
++++ b/chrome/browser/media/BUILD.gn
+@@ -41,6 +41,7 @@ source_set("helium_widevine") {
+     "//chrome/browser/profiles:profile",
+     "//chrome/common:constants",
+     "//components/content_settings/core/browser",
++    "//components/helium_services",
+     "//components/prefs",
+     "//content/public/browser",
+     "//services/network/public/cpp:is_potentially_trustworthy",
+diff --git a/chrome/browser/media/helium_widevine.cc b/chrome/browser/media/helium_widevine.cc
+index 538cecb..848ae8f 100644
+--- a/chrome/browser/media/helium_widevine.cc
++++ b/chrome/browser/media/helium_widevine.cc
+@@ -9,6 +9,9 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
++#include "components/helium_services/helium_services_helpers.h"
++#include "components/helium_services/pref_names.h"
++#include "components/helium_services/schema.h"
+ #include "components/prefs/pref_service.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
+@@ -79,4 +82,21 @@ bool IsWidevineAllowed(content::RenderFrameHost& frame) {
+          GetWidevineSiteSetting(frame) == CONTENT_SETTING_ALLOW;
+ }
+ 
++void AllowWidevineDownloads(PrefService& prefs) {
++  if (!ShouldAccessServices(prefs)) {
++    for (const char* other :
++         {prefs::kHeliumBangsEnabled, prefs::kHeliumExtProxyEnabled,
++          prefs::kHeliumSpellcheckEnabled, prefs::kHeliumUBlockAssetsEnabled,
++          prefs::kHeliumWebPushEnabled}) {
++      prefs.SetBoolean(other, false);
++    }
++    prefs.SetBoolean(prefs::kHeliumServicesEnabled, true);
++    prefs.SetBoolean(prefs::kHeliumServicesConsented, true);
++  }
++  prefs.SetBoolean(prefs::kHeliumUpdateFetchingEnabled, true);
++  if (!HasAcceptedSchema(prefs, 1)) {
++    AcceptCurrentSchema(prefs);
++  }
++}
++
+ }  // namespace helium
+diff --git a/chrome/browser/media/helium_widevine.h b/chrome/browser/media/helium_widevine.h
+index dc745c7..930c07b 100644
+--- a/chrome/browser/media/helium_widevine.h
++++ b/chrome/browser/media/helium_widevine.h
+@@ -7,6 +7,8 @@
+ 
+ #include "components/content_settings/core/common/content_settings.h"
+ 
++class PrefService;
++
+ namespace content {
+ class RenderFrameHost;
+ }
+@@ -24,6 +26,10 @@ void OnProtectedContentChanged();
+ // True once the user has consented to Widevine and allowed it for the site.
+ bool IsWidevineAllowed(content::RenderFrameHost& frame);
+ 
++// Widevine comes through Helium's component updates. The user's yes to it is a
++// yes to those, and only to those where the services were never allowed.
++void AllowWidevineDownloads(PrefService& prefs);
++
+ }  // namespace helium
+ 
+ #endif  // CHROME_BROWSER_MEDIA_HELIUM_WIDEVINE_H_
+diff --git a/chrome/browser/media/helium_widevine_permission.cc b/chrome/browser/media/helium_widevine_permission.cc
+index 21ee7a5..8fc5f41 100644
+--- a/chrome/browser/media/helium_widevine_permission.cc
++++ b/chrome/browser/media/helium_widevine_permission.cc
+@@ -105,6 +105,11 @@ std::optional<std::u16string> WidevineRequest::GetAllowAlwaysText() const {
+     case Stage::kRelaunch:
+       return GetStringUTF16(IDS_RELAUNCH_BUTTON);
+     case Stage::kAsk:
++      // What the yes does: the module comes from Google now.
++      if (request_type() == RequestType::kWidevineInstall) {
++        return u"Download";
++      }
++      [[fallthrough]];
+     case Stage::kInstalling:
+     case Stage::kDone:
+       return GetStringUTF16(IDS_PERMISSION_ALLOW);
+@@ -116,7 +121,10 @@ std::optional<std::u16string> WidevineRequest::GetBlockText() const {
+     return GetStringUTF16(IDS_CANCEL);
+   }
+ 
+-  return GetStringUTF16(IDS_PERMISSION_DENY);
++  // The website asks no more; Settings, Site Permissions changes that.
++  return request_type() == RequestType::kWidevineInstall
++             ? u"Not Now"
++             : GetStringUTF16(IDS_PERMISSION_DENY);
+ }
+ 
+ void WidevineRequest::Decided(
+@@ -275,6 +283,7 @@ class WidevineDocument final
+             return;
+           }
+           component_updater::GrantWidevineConsent();
++          AllowWidevineDownloads(*profile()->GetPrefs());
+         } else if (!HasWidevineConsent()) {
+           // Consent was withdrawn while the playback prompt was open.
+           return;
+diff --git a/chrome/browser/resources/phone/pages.html b/chrome/browser/resources/phone/pages.html
+index 1ca25e0..d165002 100644
+--- a/chrome/browser/resources/phone/pages.html
++++ b/chrome/browser/resources/phone/pages.html
+@@ -48,6 +48,7 @@
+   <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M5 19l2.757 -7.351a1 1 0 0 1 .936 -.649h12.307a1 1 0 0 1 .986 1.164l-.996 5.211a2 2 0 0 1 -1.964 1.625h-14.026a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2" /></symbol>
+   <symbol id="i-clipboard" viewBox="0 0 24 24"><path d="M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2" /><path d="M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2" /></symbol>
+   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /></symbol>
++  <symbol id="i-movie" viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12" /><path d="M8 4l0 16" /><path d="M16 4l0 16" /><path d="M4 8l4 0" /><path d="M4 16l4 0" /><path d="M4 12l16 0" /><path d="M16 8l4 0" /><path d="M16 16l4 0" /></symbol>
+   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8" /><path d="M17.7 5a9 9 0 0 1 0 14" /><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5" /></symbol>
+   <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" /></symbol>
+   <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 5l0 14" /><path d="M18 11l-6 -6" /><path d="M6 11l6 -6" /></symbol>
+diff --git a/chrome/browser/resources/phone/settings.js b/chrome/browser/resources/phone/settings.js
+index 4ae4cc9..f9233de 100644
+--- a/chrome/browser/resources/phone/settings.js
++++ b/chrome/browser/resources/phone/settings.js
+@@ -21,9 +21,10 @@ const SERVICES_ALLOWED = 'helium.services.user_consented';
+ const usesServices = () => Boolean(pref(SERVICES) && pref(SERVICES_ALLOWED));
+ 
+ async function main() {
+-  const [engines, browser] = await Promise.all([
++  const [engines, browser, widevine] = await Promise.all([
+     ask('getSearchEnginesList'),
+     ask('requestDefaultBrowserState'),
++    ask('phoneWidevine', ''),
+   ]);
+   const engine = [...engines.defaults, ...engines.actives].find(e => e.default);
+   // No row where the browser cannot find out or change it: there the phone's
+@@ -85,6 +86,8 @@ async function main() {
+           to('/appearance', 'text-size', 'Text Size'),
+           to('/languages', 'language', 'Languages'),
+           to('/translate', 'world', 'Translation'),
++          to('/protectedVideo', 'movie', 'Protected Video',
++             widevineState(widevine).word),
+           to('/downloads', 'download', 'Downloads')),
+       heading('This Browser'),
+       card(
+@@ -244,6 +247,8 @@ const PERMISSIONS = [
+   {type: 'images', icon: 'image', title: 'Pictures', yes: ALLOW},
+   {type: 'javascript', icon: 'code', title: 'JavaScript', yes: ALLOW},
+   {type: 'sensors', icon: 'rotate', title: 'Motion Sensors', yes: ALLOW},
++  // Widevine, once it is downloaded: Helium's own permission.
++  {type: 'helium-drm', icon: 'movie', title: 'Protected Video', yes: ASK},
+ ];
+ const NAMES = {
+   ask: 'Ask',
+@@ -910,6 +915,85 @@ async function services() {
+   ]);
+ }
+ 
++// Protected Video: Widevine, which comes from Google only when the user wants
++// it. A website that needs it offers it too (helium_widevine_permission.cc).
++
++const WIDEVINE_ERRORS = {
++  download: 'The download from Google did not work. Is the phone online?',
++  check: 'Helium\'s update service did not answer. Is the phone online?',
++  install: 'The download could not be installed.',
++  other: 'It could not be downloaded.',
++};
++
++/** {word, about} for what the browser says in phoneWidevine. */
++function widevineState({ready, restart, version, state, progress, error}) {
++  if (ready && restart) {
++    return {
++      word: 'Restart Needed',
++      about: 'Downloaded. It works once the browser has restarted.',
++    };
++  }
++  if (ready) {
++    return {word: 'On', about: `Version ${version}, level L3`};
++  }
++  if (state === 'checking') {
++    return {word: 'Downloading…', about: 'Looking for the newest version'};
++  }
++  if (state === 'downloading') {
++    const part =
++        progress === undefined ? '' : ` ${Math.round(progress * 100)}%`;
++    return {word: `Downloading…${part}`, about: 'From Google'};
++  }
++  if (state === 'installing') {
++    return {word: 'Installing…'};
++  }
++  if (error) {
++    return {
++      word: 'Error',
++      about: WIDEVINE_ERRORS[error] ?? WIDEVINE_ERRORS.other
++    };
++  }
++  return {word: 'Off', about: 'Not downloaded'};
++}
++
++async function protectedVideo() {
++  const now = await ask('phoneWidevine', '');
++  const {word, about} = widevineState(now);
++  const set = async what => {
++    await ask('phoneWidevine', what);
++    refresh();
++  };
++  const busy = !now.ready && Boolean(now.state);
++  const download = button(
++      now.error ? 'Try Again' : 'Download From Google',
++      () => confirm(
++          'Download Protected Video?',
++          'Protected Video is Widevine, a closed-source module of Google, ' +
++              'under Google\'s terms. It comes from Google, about 20 MB, ' +
++              'through Helium\'s update service, which is turned on for it. ' +
++              'Websites ask before they use it, and they can see which ' +
++              'protected formats this phone plays.',
++          'Download', () => set('on')));
++  const restart = button(
++      'Restart Browser', () => chrome.send('phoneWidevine', ['', 'restart']));
++  const remove = button(
++      'Remove',
++      () => confirm(
++          'Remove Protected Video?',
++          'Websites can no longer play protected video. It can be downloaded again.',
++          'Remove', () => set('off')),
++      'button');
++  const actions = now.ready ? [...(now.restart ? [restart] : []), remove] :
++                              (busy ? [] : [download]);
++  return page('Protected Video', [
++    card(row({icon: 'movie', title: 'Widevine', about, value: word})),
++    note(
++        'Streaming services need it for their films and series. It plays them in software (level L3), so most send this phone at most 540p or 720p.'),
++    ...actions,
++  ]);
++}
++listen('phone-widevine', refresh);
++
+ async function about() {
+   const info = await ask('phonePage');
+   return page('About Sharan Browser', [
+@@ -951,6 +1035,8 @@ const PAGES = {
+       'Never Translate',
+       code => speech().setEnableTranslationForLanguage(code, false)),
+   '/downloads': downloads,
++  '/protectedVideo': protectedVideo,
++  '/content/protectedContent': protectedVideo,
+   '/services': services,
+   '/help': about,
+ };
+diff --git a/chrome/browser/ui/phone/BUILD.gn b/chrome/browser/ui/phone/BUILD.gn
+index 70959f7..a7305ff 100644
+--- a/chrome/browser/ui/phone/BUILD.gn
++++ b/chrome/browser/ui/phone/BUILD.gn
+@@ -66,14 +66,23 @@ source_set("phone_pages") {
+     ":phone_theme",
+     ":phone_ui",
+     "//base",
++    "//chrome/browser:browser_process",
+     "//chrome/browser:resources",
++    "//chrome/browser/component_updater",
+     "//chrome/browser/history",
++    "//chrome/browser/lifetime",
++    "//chrome/browser/media:helium_widevine",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui/webui:favicon_source",
++    "//chrome/common",
++    "//chrome/common:constants",
++    "//components/component_updater",
+     "//components/download/public/common:public",
+     "//components/favicon_base",
+     "//components/helium_services",
+     "//components/history/core/browser",
++    "//components/prefs",
++    "//components/update_client",
+     "//components/keyed_service/core",
+     "//content/public/browser",
+     "//extensions/browser",
+diff --git a/chrome/browser/ui/phone/phone_pages.cc b/chrome/browser/ui/phone/phone_pages.cc
+index 91d0e33..2777524 100644
+--- a/chrome/browser/ui/phone/phone_pages.cc
++++ b/chrome/browser/ui/phone/phone_pages.cc
+@@ -11,25 +11,40 @@
+ 
+ #include "base/command_line.h"
+ #include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/process/process.h"
++#include "base/scoped_observation.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/task/bind_post_task.h"
+ #include "base/task/cancelable_task_tracker.h"
++#include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "base/values.h"
+ #include "base/version_info/version_info.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/component_updater/helium_widevine_install.h"
+ #include "chrome/browser/history/history_service_factory.h"
++#include "chrome/browser/lifetime/application_lifetime.h"
++#include "chrome/browser/media/helium_widevine.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/phone/phone_theme.h"
+ #include "chrome/browser/ui/phone/phone_ui.h"
+ #include "chrome/browser/ui/webui/favicon_source.h"
++#include "chrome/common/media/component_widevine_cdm_hint_file_linux.h"
++#include "chrome/common/pref_names.h"
+ #include "chrome/grit/browser_resources.h"
++#include "components/component_updater/component_updater_service.h"
+ #include "components/download/public/common/download_danger_type.h"
+ #include "components/download/public/common/download_item.h"
+ #include "components/favicon_base/favicon_url_parser.h"
+ #include "components/helium_services/helium_services_helpers.h"
+ #include "components/history/core/browser/history_service.h"
+ #include "components/history/core/browser/history_types.h"
++#include "components/prefs/pref_service.h"
++#include "components/update_client/crx_update_item.h"
++#include "components/update_client/update_client_errors.h"
+ #include "content/public/browser/download_manager.h"
+ #include "content/public/browser/url_data_source.h"
+ #include "content/public/browser/web_contents.h"
+@@ -62,13 +77,59 @@ const char* GetState(const download::DownloadItem& item) {
+   }
+ }
+ 
++// Widevine as the browser has it on disk: the folder of the version that the
++// hint file names, and whether the browser started without it. Linux loads
++// the module only at the start.
++struct WidevineFiles {
++  std::string version;
++  bool new_since_start = false;
++};
++
++WidevineFiles FindWidevineFiles() {
++  WidevineFiles files;
++  const base::FilePath folder = GetHintedWidevineCdmDirectory();
++  base::File::Info info;
++  if (folder.empty() || !base::GetFileInfo(folder, &info)) {
++    return files;
++  }
++  files.version = folder.BaseName().AsUTF8Unsafe();
++  // The component updater writes the folder once, when it installs it.
++  files.new_since_start =
++      info.last_modified > base::Process::Current().CreationTime();
++  return files;
++}
++
++// What went wrong, for the page to say.
++const char* GetWidevineError(const update_client::CrxUpdateItem& item) {
++  switch (item.error_category) {
++    case update_client::ErrorCategory::kNone:
++      return "";
++    case update_client::ErrorCategory::kDownload:
++      return "download";
++    case update_client::ErrorCategory::kUpdateCheck:
++      return "check";
++    case update_client::ErrorCategory::kUnpack:
++    case update_client::ErrorCategory::kInstall:
++    case update_client::ErrorCategory::kInstaller:
++      return "install";
++    default:
++      return "other";
++  }
++}
++
+ // What Chromium has no message for that such a page could send.
+-class PhonePagesHandler : public content::WebUIMessageHandler,
+-                          public content::WebContentsObserver {
++class PhonePagesHandler
++    : public content::WebUIMessageHandler,
++      public content::WebContentsObserver,
++      public component_updater::ComponentUpdateService::Observer {
+  public:
+   // content::WebUIMessageHandler:
+   void RegisterMessages() override {
+     Observe(web_ui()->GetWebContents());
++    if (auto* const updater = g_browser_process->component_updater()) {
++      updates_.Observe(updater);
++    }
++    Register("phoneWidevine", &PhonePagesHandler::OnWidevine);
+     Register("phonePage", &PhonePagesHandler::OnPage);
+     Register("phoneBlocker", &PhonePagesHandler::OnBlocker);
+     Register("phoneHistory", &PhonePagesHandler::OnHistory);
+@@ -85,6 +146,14 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+     }
+   }
+ 
++  // component_updater::ComponentUpdateService::Observer:
++  void OnEvent(const update_client::CrxUpdateItem& item) override {
++    if (item.id == component_updater::kWidevineComponentId &&
++        IsJavascriptAllowed()) {
++      FireWebUIListener("phone-widevine");
++    }
++  }
++
+  private:
+   void Register(const char* name,
+                 void (PhonePagesHandler::*method)(const base::ListValue&)) {
+@@ -112,6 +181,100 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+                                   .Contains(helium::kUBlockOriginComponentId)));
+   }
+ 
++  // [callback, "" | "on" | "off" | "restart"]: Protected Video in Settings.
++  // On is the user's yes, as in the prompt of a website.
++  void OnWidevine(const base::ListValue& arguments) {
++    if (arguments.size() < 2 || !arguments[1].is_string()) {
++      return;
++    }
++    AllowJavascript();
++    auto* const updater = g_browser_process->component_updater();
++    const std::string& what = arguments[1].GetString();
++    if (what == "restart") {
++      chrome::AttemptRestart();
++      return;
++    }
++    // Private tabs never install it, as in Helium's prompt.
++    if (updater && what == "on" && !profile()->IsOffTheRecord()) {
++      widevine_failed_ = false;
++      widevine_busy_ = true;
++      g_browser_process->local_state()->SetBoolean(
++          prefs::kHeliumProtectedContentEnabled, true);
++      component_updater::GrantWidevineConsent();
++      helium::AllowWidevineDownloads(*profile()->GetPrefs());
++      component_updater::EnsureWidevineInstalled(
++          updater, base::BindPostTaskToCurrentDefault(
++                       base::BindOnce(&PhonePagesHandler::OnWidevineInstalled,
++                                      weak_factory_.GetWeakPtr())));
++    } else if (updater && what == "off") {
++      component_updater::RemoveWidevine(updater);
++    }
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++        base::BindOnce(&FindWidevineFiles),
++        base::BindOnce(&PhonePagesHandler::OnWidevineFound,
++                       weak_factory_.GetWeakPtr(), arguments[0].Clone()));
++  }
++
++  void OnWidevineInstalled(bool installed) {
++    widevine_failed_ = !installed;
++    widevine_busy_ = false;
++    if (IsJavascriptAllowed()) {
++      FireWebUIListener("phone-widevine");
++    }
++  }
++
++  void OnWidevineFound(base::Value callback, WidevineFiles files) {
++    // The page may have gone meanwhile.
++    if (!IsJavascriptAllowed()) {
++      return;
++    }
++    const bool ready = component_updater::HasWidevineConsent() &&
++                       component_updater::IsWidevineReady();
++    base::DictValue answer =
++        base::DictValue()
++            .Set("ready", ready)
++            .Set("version", ready ? files.version : std::string())
++            .Set("restart", ready && files.new_since_start)
++            // Before the component updater has begun.
++            .Set("state", widevine_busy_ ? "checking" : "")
++            .Set("error", widevine_failed_ ? "other" : "");
++    update_client::CrxUpdateItem item;
++    auto* const updater = g_browser_process->component_updater();
++    if (component_updater::HasWidevineConsent() && updater &&
++        updater->GetComponentDetails(component_updater::kWidevineComponentId,
++                                     &item)) {
++      using State = update_client::ComponentState;
++      switch (item.state) {
++        case State::kChecking:
++          answer.Set("state", "checking");
++          break;
++        case State::kCanUpdate:
++        case State::kDownloading:
++          answer.Set("state", "downloading");
++          break;
++        case State::kDecompressing:
++        case State::kPatching:
++        case State::kUpdating:
++        case State::kRun:
++          answer.Set("state", "installing");
++          break;
++        case State::kUpdateError:
++          if (!ready) {
++            answer.Set("error", GetWidevineError(item));
++          }
++          break;
++        default:
++          break;
++      }
++      if (item.total_bytes > 0 && item.downloaded_bytes >= 0) {
++        answer.Set("progress", static_cast<double>(item.downloaded_bytes) /
++                                   item.total_bytes);
++      }
++    }
++    ResolveJavascriptCallback(callback, answer);
++  }
++
+   // [on]
+   void OnBlocker(const base::ListValue& arguments) {
+     if (arguments.empty() || !arguments[0].is_bool()) {
+@@ -261,6 +424,11 @@ class PhonePagesHandler : public content::WebUIMessageHandler,
+   Profile* profile() { return Profile::FromWebUI(web_ui()); }
+ 
+   base::CancelableTaskTracker tracker_;
++  base::ScopedObservation<component_updater::ComponentUpdateService,
++                          component_updater::ComponentUpdateService::Observer>
++      updates_{this};
++  bool widevine_failed_ = false;
++  bool widevine_busy_ = false;
+   base::WeakPtrFactory<PhonePagesHandler> weak_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/ui/phone/phone_words.cc b/chrome/browser/ui/phone/phone_words.cc
+index 588f9d1..472b466 100644
+--- a/chrome/browser/ui/phone/phone_words.cc
++++ b/chrome/browser/ui/phone/phone_words.cc
+@@ -28,6 +28,28 @@ void UsePhoneWords() {
+       {IDS_ERRORPAGES_SUMMARY_NETWORK_IO_SUSPENDED, u"The phone was asleep."},
+       {IDS_FONT_ACCESS_PERMISSION_FRAGMENT, u"See the fonts on this phone"},
+       {IDS_GEOLOCATION_INFOBAR_TEXT, u"$1 wants to know your location"},
++      // The prompt of a website that needs Widevine. It is Protected Video in
++      // Settings too.
++      {IDS_HELIUM_DRM_INSTALL_FRAGMENT,
++       u"Play protected video. It needs a module from Google."},
++      {IDS_HELIUM_DRM_INSTALL_EXPLANATION,
++       u"Protected Video is Widevine, a closed-source module of Google, under "
++       u"Google's terms. Download gets it from Google, about 20 MB, "
++       u"through Helium's update service. Other websites ask before they use "
++       u"it, and they can see which protected formats this phone plays.\n\n"
++       u"Not Now: this website does not ask again. Settings, Site Permissions "
++       u"changes that."},
++      {IDS_HELIUM_DRM_PLAYBACK_FRAGMENT, u"Play protected video"},
++      {IDS_HELIUM_DRM_PLAYBACK_EXPLANATION,
++       u"With Widevine, the module from Google. The website can see which "
++       u"protected formats this phone plays."},
++      {IDS_HELIUM_DRM_DOWNLOADING, u"Downloading Protected Video from Google…"},
++      {IDS_HELIUM_DRM_FAILED,
++       u"Protected Video could not be downloaded. Is the phone online?"},
++      {IDS_HELIUM_DRM_RELAUNCH_MESSAGE,
++       u"Restart the browser to finish. Your tabs come back."},
++      {IDS_HELIUM_DRM_BLOCK_BY_DEFAULT, u"Other websites may not ask"},
++      {IDS_RELAUNCH_BUTTON, u"Restart"},
+       {IDS_REQUEST_LARGE_QUOTA_INFOBAR_TEXT,
+        u"$1 wants to keep a lot of data on this phone"},
+       {IDS_REQUEST_QUOTA_INFOBAR_TEXT, u"$1 wants to keep data on this phone"},
