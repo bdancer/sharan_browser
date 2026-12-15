@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Tue, 15 Dec 2026 15:48:10 +0200
+Subject: [PATCH] phone: Protected Video restarts the browser through its
+ launcher
+
+Chromium's own restart gives the new browser a command line longer than the phone's graphics driver takes, and it ends at once. On the phone the browser now only ends, marked as restarted, and helium.sh starts it again with its tabs.
+
+diff --git a/chrome/browser/media/BUILD.gn b/chrome/browser/media/BUILD.gn
+index 236ce51..cc1daa6 100644
+--- a/chrome/browser/media/BUILD.gn
++++ b/chrome/browser/media/BUILD.gn
+@@ -38,8 +38,10 @@ source_set("helium_widevine") {
+   deps = [
+     "//chrome/browser:browser_process",
+     "//chrome/browser/content_settings:content_settings_factory",
++    "//chrome/browser/lifetime",
+     "//chrome/browser/profiles:profile",
+     "//chrome/common:constants",
++    "//chrome/common/phone:switch",
+     "//components/content_settings/core/browser",
+     "//components/helium_services",
+     "//components/prefs",
+diff --git a/chrome/browser/media/helium_widevine.cc b/chrome/browser/media/helium_widevine.cc
+index 848ae8f..bffeab7 100644
+--- a/chrome/browser/media/helium_widevine.cc
++++ b/chrome/browser/media/helium_widevine.cc
+@@ -4,9 +4,13 @@
+ 
+ #include "chrome/browser/media/helium_widevine.h"
+ 
++#include "base/command_line.h"
++#include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
++#include "chrome/browser/lifetime/application_lifetime.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/common/phone/phone_switch.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/helium_services/helium_services_helpers.h"
+@@ -99,4 +103,22 @@ void AllowWidevineDownloads(PrefService& prefs) {
+   }
+ }
+ 
++void RestartForWidevine() {
++#if BUILDFLAG(IS_LINUX)
++  // On the phone the browser only ends, and its launcher starts it again:
++  // Chromium's own restart gives the new browser a longer command line than
++  // the phone's graphics driver takes (see helium.sh). Tabs come back, as after
++  // any restart.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          phone_ui::kPhoneUiSwitch)) {
++    PrefService* const local_state = g_browser_process->local_state();
++    local_state->SetBoolean(prefs::kWasRestarted, true);
++    local_state->CommitPendingWrite();
++    chrome::AttemptExit();
++    return;
++  }
++#endif
++  chrome::AttemptRestart();
++}
++
+ }  // namespace helium
+diff --git a/chrome/browser/media/helium_widevine.h b/chrome/browser/media/helium_widevine.h
+index 930c07b..c048e02 100644
+--- a/chrome/browser/media/helium_widevine.h
++++ b/chrome/browser/media/helium_widevine.h
+@@ -30,6 +30,9 @@ bool IsWidevineAllowed(content::RenderFrameHost& frame);
+ // yes to those, and only to those where the services were never allowed.
+ void AllowWidevineDownloads(PrefService& prefs);
+ 
++// Restarts the browser so that it loads the module it downloaded.
++void RestartForWidevine();
++
+ }  // namespace helium
+ 
+ #endif  // CHROME_BROWSER_MEDIA_HELIUM_WIDEVINE_H_
+diff --git a/chrome/browser/media/helium_widevine_permission.cc b/chrome/browser/media/helium_widevine_permission.cc
+index 8fc5f41..1a41988 100644
+--- a/chrome/browser/media/helium_widevine_permission.cc
++++ b/chrome/browser/media/helium_widevine_permission.cc
+@@ -309,7 +309,7 @@ class WidevineDocument final
+ 
+       case Stage::kRelaunch:
+         base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-            FROM_HERE, base::BindOnce(&chrome::AttemptRestart));
++            FROM_HERE, base::BindOnce(&RestartForWidevine));
+         return;
+ 
+       case Stage::kInstalling:
+diff --git a/chrome/browser/ui/phone/phone_pages.cc b/chrome/browser/ui/phone/phone_pages.cc
+index 2777524..92f5266 100644
+--- a/chrome/browser/ui/phone/phone_pages.cc
++++ b/chrome/browser/ui/phone/phone_pages.cc
+@@ -26,7 +26,6 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/component_updater/helium_widevine_install.h"
+ #include "chrome/browser/history/history_service_factory.h"
+-#include "chrome/browser/lifetime/application_lifetime.h"
+ #include "chrome/browser/media/helium_widevine.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/phone/phone_theme.h"
+@@ -191,7 +190,7 @@ class PhonePagesHandler
+     auto* const updater = g_browser_process->component_updater();
+     const std::string& what = arguments[1].GetString();
+     if (what == "restart") {
+-      chrome::AttemptRestart();
++      helium::RestartForWidevine();
+       return;
+     }
+     // Private tabs never install it, as in Helium's prompt.
