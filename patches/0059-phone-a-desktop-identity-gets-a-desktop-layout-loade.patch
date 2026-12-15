@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Tue, 15 Dec 2026 22:03:23 +0200
+Subject: [PATCH] phone: a desktop identity gets a desktop layout, loaded anew
+ without the old zoom; the website reaches beside the notch when it covers it;
+ full screen as the website has it
+
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 3fe7831..dbec3af 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -4793,17 +4793,28 @@ bool ApplyPhoneViewport(content::WebContents* web_contents,
+                      (site.SchemeIs(url::kHttpScheme) ||
+                       site.SchemeIs(url::kHttpsScheme) ||
+                       site.SchemeIs(url::kFileScheme));
+-  const bool tag = phone && !PhoneSiteIdentity::HasDesktopLayout(
+-                                web_contents->GetBrowserContext(),
+-                                site.GetDeprecatedSiteURL());
++  // A site has no port, the address that is shown has one, if it is that site's
++  // own: the identity is that of the address.
++  const GURL site_url = site.GetDeprecatedSiteURL();
++  const GURL& shown = web_contents->GetVisibleURL();
++  const bool tag =
++      phone && !PhoneSiteIdentity::HasDesktopLayout(
++                   web_contents->GetBrowserContext(),
++                   shown.host() == site_url.host() ? shown : site_url);
++  // A desktop's layout has the tag off, as it is by default: the rest counts
++  // as well.
++  const blink::mojom::ViewportStyle style =
++      phone ? blink::mojom::ViewportStyle::kMobile
++            : blink::mojom::ViewportStyle::kDefault;
+   if (web_prefs->viewport_enabled == phone &&
+-      web_prefs->viewport_meta_enabled == tag) {
++      web_prefs->viewport_meta_enabled == tag &&
++      web_prefs->viewport_style == style &&
++      web_prefs->shrinks_viewport_contents_to_fit == phone) {
+     return false;
+   }
+   web_prefs->viewport_enabled = phone;
+   web_prefs->viewport_meta_enabled = tag;
+-  web_prefs->viewport_style = phone ? blink::mojom::ViewportStyle::kMobile
+-                                    : blink::mojom::ViewportStyle::kDefault;
++  web_prefs->viewport_style = style;
+   web_prefs->shrinks_viewport_contents_to_fit = phone;
+   web_prefs->main_frame_resizes_are_orientation_changes = phone;
+   // The values of Android.
+diff --git a/chrome/browser/ui/phone/BUILD.gn b/chrome/browser/ui/phone/BUILD.gn
+index 37b9870..d5e950e 100644
+--- a/chrome/browser/ui/phone/BUILD.gn
++++ b/chrome/browser/ui/phone/BUILD.gn
+@@ -48,6 +48,7 @@ source_set("phone_site_identity") {
+     "//components/embedder_support:user_agent",
+     "//components/prefs",
+     "//third_party/blink/public/common",
++    "//ui/base",
+     "//url",
+   ]
+ }
+diff --git a/chrome/browser/ui/phone/phone_site_identity.cc b/chrome/browser/ui/phone/phone_site_identity.cc
+index a5c2f8a..c7dedd7 100644
+--- a/chrome/browser/ui/phone/phone_site_identity.cc
++++ b/chrome/browser/ui/phone/phone_site_identity.cc
+@@ -26,6 +26,7 @@
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++#include "ui/base/page_transition_types.h"
+ #include "url/gurl.h"
+ 
+ namespace {
+@@ -183,8 +184,16 @@ void PhoneSiteIdentity::Set(content::WebContents& contents,
+   // after the navigation, as Chromium sends it, the new page would be laid out
+   // as the one before.
+   contents.OnWebPreferencesChanged();
+-  // From the start: a website may have sent a phone to another address.
+-  contents.GetController().LoadOriginalRequestURL();
++  // From the start: a website may have sent a phone to another address. Loaded
++  // anew and not again: a reload keeps the zoom of the former layout, and one
++  // laid out for a phone is zoomed in on a desktop's.
++  content::NavigationController::LoadURLParams load(
++      entry->GetOriginalRequestURL().is_valid() && !entry->GetHasPostData()
++          ? entry->GetOriginalRequestURL()
++          : entry->GetURL());
++  load.transition_type = ui::PAGE_TRANSITION_RELOAD;
++  load.should_replace_current_entry = true;
++  contents.GetController().LoadURLWithParams(load);
+ }
+ 
+ // static
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+index 5a39311..5218c23 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_phone_layout_impl.cc
+@@ -58,7 +58,7 @@ BrowserViewPhoneLayoutImpl::CalculateProposedLayout(
+   const gfx::Insets side = notch;
+   const PhoneBarSlide* const slide = PhoneBarSlide::From(
+       views::AsViewClass<BrowserView>(views().browser_view)->browser());
+-  if (slide && slide->CoversNotch()) {
++  if (!slide || !slide->CoversNotch()) {
+     notch = gfx::Insets();
+   }
+ 
+diff --git a/chrome/browser/ui/views/phone/phone_bar_slide.cc b/chrome/browser/ui/views/phone/phone_bar_slide.cc
+index 70da07e9..5e7d964 100644
+--- a/chrome/browser/ui/views/phone/phone_bar_slide.cc
++++ b/chrome/browser/ui/views/phone/phone_bar_slide.cc
+@@ -103,7 +103,7 @@ int PhoneBarSlide::GetStripHeight() const {
+ 
+ int PhoneBarSlide::GetMinStripHeight() const {
+   // In full screen nothing scrolls it away.
+-  return browser_view_->IsFullscreen() ||
++  return IsFullscreen() ||
+                  (web_contents() && PhonePage::GetTop(web_contents()).is_fixed)
+              ? GetStripHeight()
+              : 0;
+@@ -113,7 +113,7 @@ bool PhoneBarSlide::CoversNotch() const {
+   if (!web_contents()) {
+     return false;
+   }
+-  if (browser_view_->IsFullscreen()) {
++  if (IsFullscreen()) {
+     return PhonePage::GetCameraArea(web_contents()->GetBrowserContext()) !=
+            PhonePage::CameraArea::kEmpty;
+   }
+@@ -401,8 +401,13 @@ void PhoneBarSlide::UpdateTop() {
+   PublishTopIsLight(!color_utils::IsDark(top));
+ }
+ 
++bool PhoneBarSlide::IsFullscreen() const {
++  return browser_view_->IsFullscreen() ||
++         (web_contents() && web_contents()->IsFullscreen());
++}
++
+ SkColor PhoneBarSlide::GetNotchColor() const {
+-  if (browser_view_->IsFullscreen()) {
++  if (IsFullscreen()) {
+     return SK_ColorBLACK;
+   }
+   if (web_contents() &&
+diff --git a/chrome/browser/ui/views/phone/phone_bar_slide.h b/chrome/browser/ui/views/phone/phone_bar_slide.h
+index 986cc53..165c43a 100644
+--- a/chrome/browser/ui/views/phone/phone_bar_slide.h
++++ b/chrome/browser/ui/views/phone/phone_bar_slide.h
+@@ -121,6 +121,9 @@ class PhoneBarSlide : public TopControlsSlideController,
+   void UpdateTop();
+   SkColor GetPageColor() const;
+   SkColor GetHeaderColor() const;
++  // The window's, or the website's: the compositor may never say that the
++  // window is in full screen.
++  bool IsFullscreen() const;
+   // Of the strip and the side beside the notch.
+   SkColor GetNotchColor() const;
+   // The setting, the screen or the website has changed what is beside the

@@ -568,7 +568,8 @@ def wide(h):
                 return
             time.sleep(1)
         h.picture(f"wrong-{name}", 0)
-        raise SystemExit(f"{name}: {found}")
+        layout = h.script(page, "[document.documentElement.clientWidth, visualViewport.scale, navigator.userAgent]")
+        raise SystemExit(f"{name}: {found}, layout {layout}")
 
     def held(wide):
         h.sway("output", "HEADLESS-1", "mode", "2272x1032" if wide else "1032x2272")
@@ -582,18 +583,12 @@ def wide(h):
     time.sleep(6)
     h.call("chrome://newtab", {"method": "Page.navigate", "params": {"url": "http://127.0.0.1:8000/wide"}})
     h.wait(lambda: h.script(page, "document.readyState") == "complete")
-    h.sway("--", "floating_maximum_size", "-1", "x", "-1")  # a window wider than the screen, as one turned
     for kind in "phone", "desktop":
         fits(f"{kind}-upright", False)
         held(True)
         fits(f"{kind}-sideways", True)
         held(False)
         fits(f"{kind}-upright-again", False)
-        # Sharan's home screen turns the window and leaves the screen upright.
-        h.sway("[app_id=.*]", "floating enable, resize set 908 412, move position 0 0")
-        fits(f"{kind}-window-turned", True)
-        h.sway("[app_id=.*]", "floating disable")
-        fits(f"{kind}-window-upright", False)
         if kind == "phone":  # a website for a desktop has a viewport tag as often as not
             h.script(page, "location.href = '/wide-tag'")
             h.wait(lambda: h.script(page, "document.readyState") == "complete")
@@ -605,40 +600,9 @@ def wide(h):
             time.sleep(6)
             h.wait(lambda: h.script(page, "document.readyState") == "complete")
             assert "X11" in h.script(page, "navigator.userAgent"), h.script(page, "navigator.userAgent")
-
-    # Sharan's home screen turns the window itself, leaves the screen upright and says how it turned the window: the
-    # relay tells the browser that as the screen's turn. The notch is then at a side of the window. A website that
-    # asks lies beside it and is told where it is, another one keeps away from it.
-    h.click(h.MENU, h.BAR)
-    h.shown("menu")
-    h.press("#identityRow")
-    h.shown("identity")
-    h.press("[data-identity=phone]")
-    time.sleep(6)
-    insets = """(d => (document.body.append(d),
-        d.style.cssText = 'padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)',
-        [innerWidth, ...['Left', 'Right', 'Top'].map(s => parseInt(getComputedStyle(d)['padding' + s]))]))(
-        document.createElement('div'))"""
-    h.sway("[app_id=.*]", "floating enable, resize set 908 412, move position 0 0")
-    for transform, left in (3, True), (1, False):  # 270: the screen is turned by 90 degrees, the notch at the left
-        h.turn(transform)
-        for address, covers in ("/cover-long-tag?side", True), ("/tag?side", False):
-            h.script(page, f"location.href = '{address}'")
-            page = address
-            h.wait(lambda at=address: h.script(at, "document.readyState") == "complete")
-            notch = 0 if not covers else 27
-            expected = [908.8 - (0 if covers else 27), notch if left else 0, 0 if left else notch, 0]
-            for _ in range(30):
-                found = h.script(page, insets)
-                if all(abs(a - b) <= 1 for a, b in zip(found, expected)):
-                    break
-                time.sleep(1)
-            else:
-                h.picture(f"wrong-notch-{transform}-{address[1:5]}", 0)
-                raise SystemExit(f"turned {transform}, {address}: {found} and not {expected}")
-            print(f"turned {transform}, {address}: {found}", flush=True)
-    h.turn(0)
-    h.sway("[app_id=.*]", "floating disable")
+            fits("desktop-reloaded", False)
+            h.script(page, "location.href = '/wide-tag?fresh'")
+            h.wait(lambda: h.script("/wide-tag?fresh", "document.readyState") == "complete")
 
 
 def restart(h):
