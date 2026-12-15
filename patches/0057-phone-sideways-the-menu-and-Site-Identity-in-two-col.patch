@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Tue, 15 Dec 2026 17:42:26 +0200
+Subject: [PATCH] phone: sideways, the menu and Site Identity in two columns
+ and bubbles inside the window; a website that changes its identity is laid
+ out for it at once
+
+
+diff --git a/chrome/browser/resources/phone/phone.css b/chrome/browser/resources/phone/phone.css
+index 6e2428c..ce36782 100644
+--- a/chrome/browser/resources/phone/phone.css
++++ b/chrome/browser/resources/phone/phone.css
+@@ -107,6 +107,13 @@ svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor;
+          padding: 10px 12px 12px; max-height: calc(100% - var(--safe)); overflow-y: auto; scrollbar-width: none;
+          animation: rise .26s var(--ease); }
+ @keyframes rise { from { transform: translateY(100%); } }
++/* Sideways the menu and Site Identity are two columns: low enough for the window, without scrolling. */
++@media (orientation: landscape) and (max-height: 520px) {
++  .sheet { max-width: 760px; }
++  #menu, #identity [role=radiogroup] { display: grid; grid-template-columns: 1fr 1fr; column-gap: 8px; }
++  #menu::before, #menu .quick { grid-column: 1 / -1; }
++  #menu .line { display: none; }
++}
+ .sheet::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line); margin: 0 auto 12px; }
+ .quick { display: flex; gap: 6px; margin-bottom: 10px; }
+ .quick button { flex: 1; height: 60px; border-radius: 20px; background: var(--pill); display: flex; flex-direction: column;
+diff --git a/chrome/browser/ui/phone/phone_site_identity.cc b/chrome/browser/ui/phone/phone_site_identity.cc
+index 45290ad..a5c2f8a 100644
+--- a/chrome/browser/ui/phone/phone_site_identity.cc
++++ b/chrome/browser/ui/phone/phone_site_identity.cc
+@@ -179,6 +179,10 @@ void PhoneSiteIdentity::Set(content::WebContents& contents,
+       ->SetWebsiteSettingDefaultScope(
+           entry->GetURL(), GURL(), ContentSettingsType::PHONE_SITE_IDENTITY,
+           is_default ? base::Value() : base::Value(identity));
++  // The layout of a phone or a desktop goes to the page before it loads again:
++  // after the navigation, as Chromium sends it, the new page would be laid out
++  // as the one before.
++  contents.OnWebPreferencesChanged();
+   // From the start: a website may have sent a phone to another address.
+   contents.GetController().LoadOriginalRequestURL();
+ }
+diff --git a/ui/views/bubble/bubble_frame_view.cc b/ui/views/bubble/bubble_frame_view.cc
+index 7a07de8..2743562 100644
+--- a/ui/views/bubble/bubble_frame_view.cc
++++ b/ui/views/bubble/bubble_frame_view.cc
+@@ -8,6 +8,7 @@
+ #include <optional>
+ 
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "build/build_config.h"
+ #include "components/vector_icons/vector_icons.h"
+@@ -1029,6 +1030,20 @@ gfx::Rect BubbleFrameView::GetAvailableScreenBounds(
+ 
+ gfx::Rect BubbleFrameView::GetDefaultAvailableScreenBounds(
+     const gfx::Rect& rect) const {
++  // On a phone a bubble is part of the browser window, and a window that the
++  // home screen has turned is wider than the screen the compositor announces:
++  // the window is what there is. The switch is
++  // chrome/common/phone/phone_switch.h.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("phone-ui")) {
++    if (const auto* bubble =
++            GetWidget()->widget_delegate()->AsBubbleDialogDelegate();
++        bubble && bubble->anchor_widget()) {
++      return bubble->anchor_widget()
++          ->GetTopLevelWidget()
++          ->GetWindowBoundsInScreen();
++    }
++  }
++
+   display::Display display =
+       display::Screen::Get()->GetDisplayNearestPoint(rect.CenterPoint());
+ 

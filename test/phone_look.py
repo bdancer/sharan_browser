@@ -466,6 +466,16 @@ def wide(h):
         h.picture("wrong", 0)
         raise SystemExit(f"the page has {sizes()} and not {expected}")
 
+    def fits(sheet):
+        """The whole sheet is in the window, its last row too, without scrolling."""
+        found = h.script(
+            "chrome://phone/",
+            f"""(s => [s.scrollHeight - s.clientHeight, s.getBoundingClientRect().top,
+                [...s.querySelectorAll('.row')].pop().getBoundingClientRect().bottom, innerHeight])(
+                document.querySelector('#{sheet}'))""",
+        )
+        assert found[0] <= 1 and found[1] >= 0 and found[2] <= found[3], f"{sheet} does not fit: {found}"
+
     bar = 1032 / SCALE - 32
     h.script("/tag", f"location.href = '{page}'")
     h.wait(lambda: h.script(page, "document.readyState") == "complete")
@@ -485,6 +495,12 @@ def wide(h):
         h.click(right - place, bar)
         h.shown(name)
         h.picture(name, 2)
+        if name == "menu":  # it fits the window sideways, and so does Site Identity, from it
+            fits(name)
+            h.press("#identityRow")
+            h.shown("identity")
+            h.picture("identity", 2)
+            fits("identity")
         h.press("#grid .open" if name == "tabs" else "#dim")
         time.sleep(4)
     h.script(page, "setTimeout(() => confirm('Leave this page?'), 100)")
