@@ -24,10 +24,10 @@ whitelist /usr/share/lipstick-jolla-home-qt5/home/fonts
 whitelist /usr/share/sharan-home/fonts
 whitelist /usr/share/lipstick-jolla-home-qt5/windowwrappers
 
-# What the launcher uses, and dconf for the colors of the home screen.
+# What the launcher uses (unshare: whether the kernel has user namespaces), and dconf for the colors of the home screen.
 noblacklist ${PATH}/busybox
 noblacklist ${PATH}/dbus-send
-private-bin busybox,chmod,dbus-send,dconf,dirname,env,flock,grep,id,mkdir,mv,readlink,rm,sh,sleep
+private-bin busybox,chmod,dbus-send,dconf,dirname,env,flock,grep,id,mkdir,mv,readlink,rm,sh,sleep,unshare
 
 # Telephone numbers, mail addresses and downloaded files open in the phone's other apps.
 dbus-user.call org.sailfishos.fileservice=org.sailfishos.fileservice.openUrl@/

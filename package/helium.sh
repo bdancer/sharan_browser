@@ -37,7 +37,13 @@ UI=--phone-ui
 # permission that must be off. The microphone works.
 # WebGPUService off: the graphics driver runs inside the main process here,
 # and websites do without WebGPU.
+# Chromium keeps each website in a sandbox of its own, made of user namespaces. A kernel without them
+# (CONFIG_USER_NS, as on some community ports) makes Chromium stop at once with "No usable sandbox". There the
+# websites run in the app's own jail only, and the log says so. Without unshare nothing is known, and nothing changes.
+SANDBOX=
+command -v unshare > /dev/null && ! unshare -U sh -c : 2> /dev/null && SANDBOX=--no-sandbox
 browser() {
+    [ -n "$SANDBOX" ] && echo "This kernel has no user namespaces (CONFIG_USER_NS): websites run without Chromium's sandbox, in the app's jail only."
     FONTCONFIG_FILE=$HERE/fonts.conf LD_LIBRARY_PATH=$HERE/lib WAYLAND_DISPLAY=$SOCKET PATH=$HERE/bin:$PATH exec "$HERE/helium" \
         --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 \
         --in-process-gpu --use-gl=angle --use-angle=gles --ignore-gpu-blocklist --disable-gpu-vsync \
@@ -45,7 +51,7 @@ browser() {
         --enable-viewport --use-mobile-user-agent --enable-features=OverlayScrollbar:mode/overlay,ResampleScrollEventsForFling,UpdateScrollPredictorInputMapping,ScrollPredictorRefinedHasPrediction --touch-slop-distance=5 $UI --phone-package=@VERSION@ \
         --disable-features=WebGPUService --force-fieldtrials=PermissionsKillSwitch/Blocked \
         --force-fieldtrial-params=PermissionsKillSwitch.Blocked:Geolocation/blocked/Notifications/blocked/VideoCapture/blocked \
-        --no-first-run --no-default-browser-check --password-store=basic --user-data-dir="$DATA/profile" "$@" < /dev/null
+        $SANDBOX --no-first-run --no-default-browser-check --password-store=basic --user-data-dir="$DATA/profile" "$@" < /dev/null
 }
 
 # One start at a time holds the lock for as long as the browser runs.

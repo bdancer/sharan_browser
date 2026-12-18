@@ -1,8 +1,10 @@
-"""uv run --no-project package.py NAME VERSION: the installable package of the packed build dist/NAME.
+"""uv run --no-project package.py NAME VERSION [DEVICE]: the installable package of the packed build dist/NAME.
 
 VERSION is the package's own, like 0.1.12; each one that was given to anybody is used once.
 The build has to be checked first: test/release.py NAME.
 Writes dist/rpm/sharan-browser-VERSION-1.aarch64.rpm and the same files as .tar.gz, which run from any folder.
+With DEVICE (ssu's device model, like miami) the package is sharan-browser-DEVICE: for the package source of that
+device only. It takes the place of sharan-browser, which the other packages ask for.
 """
 
 import hashlib
@@ -20,12 +22,13 @@ RELAY = "https://github.com/solboki/obsidian-sailfish/archive/refs/tags/v0.3.0.t
 RELAY_SHA256 = "30545dcafc9a772d6daadc817d78b0bf8e56b9a3a816984796f1ed437e996dc8"
 
 
-def main(name, version):
+def main(name, version, device=""):
+    package = f"sharan-browser-{device}" if device else "sharan-browser"
     # The relay with our patch, under the patch's own number: a changed patch is never left out.
     patch = hashlib.sha256((ROOT / "package/relay.patch").read_bytes()).hexdigest()[:8]
     out, relay = ROOT / "dist/rpm", ROOT / f"dist/relay-0.3.0-{patch}"
     out.mkdir(exist_ok=True)
-    if (out / f"sharan-browser-{version}-1.aarch64.rpm").exists():
+    if (out / f"{package}-{version}-1.aarch64.rpm").exists():
         sys.exit("this version exists: take the next number")
     if not (ROOT / f"dist/{name}.checked").exists():
         sys.exit(f"dist/{name} is not checked: uv run --no-project test/release.py {name}")
@@ -69,11 +72,12 @@ def main(name, version):
             "-I",
             "/repo/package/inside.py",
             version,
+            device,
         ],
         check=True,
     )
-    made = f"sharan-browser-{version}-1.aarch64"
+    made = f"{package}-{version}-1.aarch64"
     print(f"dist/rpm/{made}.rpm\ndist/rpm/{made}.tar.gz   uv run --no-project test/package.py dist/rpm/{made}.tar.gz")
 
 
-main(*sys.argv[1:]) if len(sys.argv) == 3 else sys.exit(__doc__)
+main(*sys.argv[1:]) if len(sys.argv) in (3, 4) else sys.exit(__doc__)

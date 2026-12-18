@@ -14,7 +14,8 @@ import sys
 from itertools import pairwise
 from pathlib import Path
 
-VERSION, RELEASE = sys.argv[1], "1"
+VERSION, RELEASE, DEVICE = sys.argv[1], "1", sys.argv[2]
+PACKAGE = f"sharan-browser-{DEVICE}" if DEVICE else "sharan-browser"
 HERE, TOP = Path("/repo/package"), Path("/work/root/usr")
 APP = TOP / "lib/helium"
 PHONE = set((HERE / "phone-libs.txt").read_text().split())
@@ -205,7 +206,7 @@ run(
     "-C",
     TOP / "lib",
     "-czf",
-    f"/out/sharan-browser-{VERSION}-{RELEASE}.aarch64.tar.gz",
+    f"/out/{PACKAGE}-{VERSION}-{RELEASE}.aarch64.tar.gz",
     "helium",
 )
 # The phone's own libraries, by name: rpm refuses instead of installing a browser that cannot start.
@@ -222,6 +223,16 @@ spec = (
     .replace("%{version_}", VERSION)
     .replace("%{release_}", RELEASE)
 )
+# A device's own package stands in for sharan-browser, and the two are never installed together: installing it
+# replaces sharan-browser in the same step (Obsoletes), the way sharan-browser replaced helium. Never the other way
+# round: on a phone with both sources, sharan-browser would then replace the device's package at the next update.
+if DEVICE:
+    spec = spec.replace(
+        "Name:       sharan-browser\n",
+        f"Name:       {PACKAGE}\nProvides:   sharan-browser = {VERSION}-{RELEASE}\nConflicts:  sharan-browser\n"
+        "Obsoletes:  sharan-browser\n",
+    )
+    assert PACKAGE in spec
 Path("/work/helium.spec").write_text(spec)
 run(
     "rpmbuild",
