@@ -9,6 +9,7 @@
   uv run --no-project test/phone_window.py NAME --files   instead: a website asks for files
   uv run --no-project test/phone_window.py NAME --questions  instead: other questions and errors, only pictures
   uv run --no-project test/phone_window.py NAME --held    instead: the menus of things that a finger holds
+  uv run --no-project test/phone_window.py NAME --newtab  instead: the start page, Remove for what a finger holds there, its switches
   uv run --no-project test/phone_window.py NAME --bar     instead: where a finger may touch the bar, and fingers that the shell takes over
   uv run --no-project test/phone_window.py NAME --hidden  instead: a window that the shell hides draws nothing
   uv run --no-project test/phone_window.py NAME --top     instead: pictures of the bar at the upper edge
@@ -181,7 +182,9 @@ def inside(part):
         ],
         stdout=log,
         stderr=log,
-        env={**os.environ, "WAYLAND_DISPLAY": phone} if part in ("--full", "--held", "--bar", "--hidden") else None,
+        env={**os.environ, "WAYLAND_DISPLAY": phone}
+        if part in ("--full", "--held", "--newtab", "--bar", "--hidden")
+        else None,
     )
     helium = start("chrome://newtab" if real else "http://127.0.0.1:8000/tag")
     tabs = lambda: json.load(urllib.request.urlopen("http://127.0.0.1:9333/json", timeout=60))
@@ -439,13 +442,15 @@ def inside(part):
     type_("-k", "Escape")
     time.sleep(3)
 
-    # Desktop Site: the name and the hints say the same
+    # Site Identity: the name and the hints say the same
     says = "[navigator.userAgentData.platform, navigator.userAgentData.mobile, /Android|Mobile/.test(navigator.userAgent)].join()"
     assert script("/long-tag", says) == "Android,true,true", script("/long-tag", says)
-    for expected in "Linux,false,false", "Android,true,true":
+    for identity, expected in ("desktop", "Linux,false,false"), ("phone", "Android,true,true"):
         click(MENU, BAR)
         shown("menu")
-        press("#menu [data-command=desktopSite]")
+        press("#menu #identityRow")
+        shown("identity")
+        press(f"#identity [data-identity={identity}]")
         time.sleep(8)
         assert script("/long-tag", says) == expected, (script("/long-tag", says), expected)
 
@@ -528,6 +533,7 @@ if __name__ == "__main__":
         "--files",
         "--questions",
         "--held",
+        "--newtab",
         "--bar",
         "--hidden",
         "--top",

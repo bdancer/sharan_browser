@@ -395,6 +395,100 @@ def held(h):
         print(f"{name}: a menu", flush=True)
 
 
+def newtab(h):
+    """The start page: Recently Viewed, Remove for what a finger holds there, and the switches for both lists."""
+    run, _ = tools(h)
+    tab = h.wait(lambda: next((t["id"] for t in h.tabs() if "/tag" in t["url"]), None), 60)
+
+    def go(url):
+        h.call(tab, {"method": "Page.navigate", "params": {"url": url}})
+        h.wait(lambda: h.script(tab, "document.readyState") == "complete", 60)
+        time.sleep(3)
+
+    def hrefs(where):
+        return run(tab, f"[...document.querySelectorAll('{where} a')].map(a => a.getAttribute('href'))")
+
+    def names():
+        return run(tab, "[...document.querySelectorAll('#sites a')].map(a => a.innerText)")
+
+    def hold(where):
+        """A finger on the first entry, until the sheet comes."""
+        box = f"document.querySelector('{where} a').getBoundingClientRect()"
+        x, y = run(tab, f"(r => [r.x + r.width / 2, r.y + r.height / 2])({box})")
+        h.finger(round(x), round(y + h.NOTCH), hold=2)
+        assert run(tab, "document.querySelector('#sheet').open"), f"no sheet for {where}"
+
+    show = "[...document.querySelectorAll('[role=switch]')].filter(s => s.innerText.startsWith('Show '))"
+
+    def switches():
+        return run(tab, show + ".map(s => s.innerText.split('\\n')[0] + '=' + s.ariaChecked).join()")
+
+    def flip():
+        go("chrome://settings/")
+        run(tab, show + ".forEach(s => s.click())")
+        time.sleep(1)
+
+    # two sites, the second with two pages: one place each in both lists
+    for url in "http://127.0.0.1:8000/long-tag", "http://localhost:8000/tag", "http://localhost:8000/cover-long-tag":
+        go(url)
+    go("chrome://newtab/")
+    h.wait(lambda: len(hrefs("#reading")) == 2 and len(hrefs("#sites")) == 2, 60)
+    assert run(tab, "document.querySelector('#reading h2').innerText") == "Recently Viewed"
+    h.picture("newtab", 2)
+    # what the browser sends from now on: never what was removed, not even for a moment
+    run(tab, "window.shown = []; const show = start.show; start.show = s => { shown.push(s); show(s); }")
+    shown = lambda part, key: run(tab, f"shown.flatMap(s => s.{part}.map(e => e.{key}))")
+
+    # Recently Viewed: the page is gone from the history; another page of its site may take its place
+    page = hrefs("#reading")[0]
+    assert page == "http://localhost:8000/cover-long-tag", hrefs("#reading")
+    hold("#reading")
+    h.picture("newtab-remove-page", 1)
+    run(tab, "document.querySelector('#remove').click()")
+    assert page not in hrefs("#reading") and not run(tab, "document.querySelector('#sheet').open")
+    h.picture("newtab-page-removed", 3)
+    assert page not in shown("reading", "url"), shown("reading", "url")
+    go("chrome://history/")
+    assert "cover-long-tag" not in run(tab, "document.body.innerHTML"), "the page is still in the history"
+    go("chrome://newtab/")
+    h.wait(lambda: len(hrefs("#sites")) == 2, 60)
+    assert page not in hrefs("#reading"), hrefs("#reading")
+    print("Recently Viewed: removed", page, "now", hrefs("#reading"), flush=True)
+
+    # Most Visited: the site is hidden, also when the page is opened again
+    site = names()[0]
+    hold("#sites")
+    h.picture("newtab-remove-site", 1)
+    run(tab, "window.shown = []; const show = start.show; start.show = s => { shown.push(s); show(s); }")
+    run(tab, "document.querySelector('#remove').click()")
+    assert site not in names(), names()
+    h.picture("newtab-site-removed", 3)
+    assert site not in shown("sites", "title"), shown("sites", "title")
+    go("chrome://newtab/")
+    h.wait(lambda: len(hrefs("#reading")) > 0, 60)
+    time.sleep(3)
+    assert site not in names() and len(names()) == 1, names()
+    print("Most Visited: hid", site, "now", names(), flush=True)
+
+    # the switches in Settings, on until they are turned off
+    go("chrome://settings/")
+    assert switches() == "Show Most Visited=true,Show Recently Viewed=true", switches()
+    h.picture("settings-new-tab", 1)
+    flip()
+    assert switches() == "Show Most Visited=false,Show Recently Viewed=false", switches()
+    value = lambda key: run(tab, f"chrome.settingsPrivate.getPref('{key}').then(p => p.value)")
+    assert value("ntp.shortcust_visible") is False and value("NewTabPage.ModulesVisible") is False
+    h.picture("settings-new-tab-off", 1)
+    go("chrome://newtab/")
+    time.sleep(3)
+    assert hrefs("#sites") == [] and run(tab, "document.querySelector('#reading').hidden"), hrefs("#sites")
+    h.picture("newtab-lists-off", 1)
+    flip()
+    go("chrome://newtab/")
+    h.wait(lambda: len(hrefs("#reading")) > 0 and len(hrefs("#sites")) == 1, 60)
+    print("the switches hide both lists and bring them back", flush=True)
+
+
 def bar(h):
     """The finger has the whole height of the bar (for the address see phone_window.py), and nothing stays half moved when the shell takes it over."""
     run, _ = tools(h)

@@ -14,7 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PARTS = "--full", "--wide", "--look", "--pages", "--files", "--questions", "--held", "--bar", "--hidden", "--top"
-PARTS += "--restart", "--end"
+PARTS += "--restart", "--end", "--newtab"
 PASSED = "\nrelease.py: passed\n"
 
 

@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrei Izrantcev <izrantsev@gmail.com>
+Date: Mon, 21 Dec 2026 07:32:59 +0200
+Subject: [PATCH] gpu: website tiles in RGBA where ANGLE has no BGRA textures
+ (Qualcomm): the window was black
+
+
+diff --git a/gpu/command_buffer/service/feature_info.cc b/gpu/command_buffer/service/feature_info.cc
+index c52a644..a1c49b7 100644
+--- a/gpu/command_buffer/service/feature_info.cc
++++ b/gpu/command_buffer/service/feature_info.cc
+@@ -992,12 +992,14 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
+   // BGRA internal formats are converted to RGBA in the API implementation).
+   // For ES, there is no extension that exposes BGRA renderbuffers, however
+   // Angle does support these.
++  // Not on a Qualcomm chip: ANGLE takes the BGRA extension away there (bgraTexImageFormatsBroken). The tiles of a
++  // website are textures, and every one that is asked for in BGRA fails, which leaves the window black.
+   bool enable_render_buffer_bgra =
+ #if BUILDFLAG(IS_IOS)
+       // BGRA is not supported on iOS with ANGLE + GL.
+       gl_version_info_->is_angle_metal;
+ #else
+-      gl_version_info_->is_angle;
++      gl_version_info_->is_angle && (has_ext_bgra || has_apple_bgra);
+ #endif  // BUILDFLAG(IS_IOS)
+ 
+   if (enable_render_buffer_bgra) {

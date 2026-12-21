@@ -11,6 +11,8 @@ Release:    %{release_}
 # The name up to 0.23.1.1-11, when it had Helium's version number.
 Provides:   helium = 0.23.1.1-12
 Obsoletes:  helium
+# The build for the Motorola Edge 30 Neo, up to 0.1.23. What it could do more, this one can, too.
+Obsoletes:  sharan-browser-miami
 License:    GPL-3.0-only AND BSD-3-Clause AND MPL-2.0
 URL:        https://sailfish.bnblab.io/
 %{requires}

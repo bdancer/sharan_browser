@@ -67,7 +67,7 @@ def state(**changes):
         "isWebsite": True,
         "canGoForward": False,
         "bookmarked": True,
-        "desktopSite": False,
+        "identity": "phone",
         "secure": True,
         "blocksAds": True,
         "blocked": "14",
@@ -183,9 +183,13 @@ def main():
         show("menu")
         picture("menu")
         assert page.locator("[data-command=forward]").is_disabled()
-        page.locator("[data-command=desktopSite]").tap()
+        page.locator("#identityRow").tap()
+        assert page.locator("[data-identity=phone]").get_attribute("aria-checked") == "true"
+        page.locator("[data-identity=desktop]").tap()
+        assert sent() == [["identity", "desktop"]]
+        show("menu")
         page.locator("[data-command=history]").tap()
-        assert sent() == [["command", "desktopSite"], ["command", "history"]]
+        assert sent() == [["command", "history"]]
         page.touchscreen.tap(200, 100)
         assert sent() == [["hide"]]
         show("menu", isWebsite=False)
@@ -231,6 +235,18 @@ def main():
         assert page.locator("#reading a").first.get_attribute("href") == pages[0]["url"]
         assert page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(16, 16, 32)"
         assert page.evaluate("document.documentElement.scrollWidth") == SIZE["width"]
+        assert page.locator("#reading h2").inner_text() == "Recently Viewed"
+        # A finger that holds an entry: a sheet with Remove, and the entry is gone at once
+        sent()
+        for where, message, entries, left in ("#reading", "forget", pages, 2), ("#sites", "hide", sites, 4):
+            page.locator(f"{where} a").first.click(button="right")  # contextmenu, as a finger that holds
+            assert page.locator("#sheet").is_visible() and page.locator("#remove").inner_text() == "Remove"
+            picture(f"start-remove-{message}")
+            page.locator("#remove").click()
+            assert sent() == [[message, entries[0]["url"]]], message
+            assert not page.locator("#sheet").is_visible() and page.locator(f"{where} a").count() == left
+        page.locator("#greeting").click(button="right")  # elsewhere: no sheet
+        assert not page.locator("#sheet").is_visible()
         page.evaluate("s => start.show(s)", start | {"isPrivate": True, "sites": [], "reading": []})
         assert page.locator("#greeting").inner_text() == "Private Tab" and not page.locator("#reading").is_visible()
         assert not errors, errors

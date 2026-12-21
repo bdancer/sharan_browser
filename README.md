@@ -44,6 +44,7 @@ The bar, the cards and the menus wear your Sharan theme and change along with it
 - No printing.
 - English only.
 - Tested on the Jolla Phone (2026) with Sailfish OS 5.2 only; other phones may have problems.
+- One package for every phone. On a system without user namespaces, as some community ports are, the browser starts without Chromium's own sandbox and says so in its log.
 
 Not made or supported by the maker of Sailfish OS or by Helium.
 
@@ -90,6 +91,7 @@ All of these run on the PC, which imitates the phone's processor:
     uv run --no-project test/phone_window.py NAME --full     # into full screen and out of it, each way
     uv run --no-project test/phone_window.py NAME --look     # places and colors, measured in the pictures
     uv run --no-project test/phone_window.py NAME --hidden   # a window that nobody sees draws nothing
+    uv run --no-project test/phone_window.py NAME --newtab   # the start page: Remove for what a finger holds, the switches
     uv run --no-project test/release.py NAME                 # these and the other parts in a row
     uv run --no-project test/package.py dist/rpm/....tar.gz  # launcher, relay, a second start
 

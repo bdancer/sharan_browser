@@ -130,6 +130,8 @@ The causes, in the order in which they were found:
 | 0050 | Messages from the built-in pages are checked; History knows its end |
 | 0051 | A window rests when the shell has shown it once: on the phone the surface never "has a picture" |
 | 0052 | The shield follows the blocker, which says what it does after the page has loaded |
+| 0053 | The start page: Recently Viewed, Remove for what a finger holds, a switch in Settings for each list |
+| 0060 | Website tiles in RGBA where the graphics layer has no BGRA textures (Qualcomm); before, the window stayed black |
 
 ## What a window is told, and what the launcher decides
 
