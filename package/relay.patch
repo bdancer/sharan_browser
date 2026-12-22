@@ -140,7 +140,7 @@
 +        Only a wide window is turned; one wide while the phone is upright or upside down keeps its angle."""
 +        # ponytail: a tall window is taken as upright, though Sharan's home screen may turn it upside down (180).
 +        # Upside down stays upright, as the home screen leaves it.
-+        self.contenu = 0 if os.environ.get("WL_RELAIS_LIPSTICK_TOURNE") else self.transformation & 1 and self.transformation
++        self.contenu = 0 if os.environ.get("WL_RELAIS_LIPSTICK_TOURNE") else self.transformation & 1 and self.transformation ^ 2  # Lipstick turns the window back by it: the other way
 +        if not self.large:
 +            angle = 0
 +        elif self.transformation % 2:
